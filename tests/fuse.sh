@@ -76,10 +76,13 @@ fi
 
 exec {discardfd}<>"$mnt/$ctx/trace"
 printf '%s\n' 'name discarded' >&"$discardfd"
+[[ $(ls -1 "$mnt" | wc -l) -eq 3 ]] || fail 'trace created a context before read'
 exec {discardfd}<&-
 
 exec {spanfd}<>"$mnt/$ctx/trace"
 printf '%s\n' 'name integration test' >&"$spanfd"
+span_parent=00-fedcba9876543210fedcba9876543210-fedcba9876543210-01
+printf 'traceparent %s\n' "$span_parent" >&"$spanfd"
 read -r span <&"$spanfd" || fail 'cannot read span context ID'
 [[ -d "$mnt/$span" ]] || fail 'missing span context'
 if read -r extra <&"$spanfd"; then fail 'trace did not return EOF'; fi
@@ -110,13 +113,32 @@ with open(sys.argv[1], encoding="utf-8") as file:
     output = file.read()
 span = json.loads(output)
 assert span["Name"] == "integration test", span
-assert span["Parent"]["TraceID"] == "0123456789abcdef0123456789abcdef", span
-assert span["Parent"]["SpanID"] == "0123456789abcdef", span
+assert span["Parent"]["TraceID"] == "fedcba9876543210fedcba9876543210", span
+assert span["Parent"]["SpanID"] == "fedcba9876543210", span
 attributes = {key: value for item in span["Attributes"] for key, value in item.items()}
 assert attributes["alpha"] == "shared", attributes
 assert attributes["zeta"] == "parent", attributes
 resource = span["Resource"]
 assert resource["service.name"] == "worker-a", resource
+PY
+
+python3 - "$mnt/clone" <<'PY'
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    os.write(fd, b"name ignored\n")
+    data = b""
+    while True:
+        part = os.read(fd, 1)
+        if not part:
+            break
+        data += part
+    assert data.startswith(b"ctx-") and data.endswith(b"\n"), data
+    assert os.read(fd, 1) == b""
+finally:
+    os.close(fd)
 PY
 
 printf '%s\n' 'FUSE integration test passed'

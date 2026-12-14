@@ -121,6 +121,30 @@ func TestNewRootReturnsProviderFactoryError(t *testing.T) {
 	gt.Error(t, err).Is(want)
 }
 
+func TestTraceConfigIsAppliedAtSpanStart(t *testing.T) {
+	var provider *testProvider
+	manager := NewManager(func(attrs map[string]string) (Provider, error) {
+		provider = newTestProvider(attrs)
+		return provider, nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	var config TraceConfig
+	gt.NoError(t, config.Write("name configured\ntraceparent 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\n")).Required()
+	gt.Error(t, config.Write("name wrong\ntraceparent invalid\n")).Is(ErrInvalidInput)
+	child, err := root.StartChildWithConfig(config)
+	gt.NoError(t, err).Required()
+	gt.NoError(t, child.Close(context.Background())).Required()
+	spans := provider.exporter.GetSpans()
+	gt.Array(t, spans).Length(1)
+	if len(spans) == 1 {
+		gt.String(t, spans[0].Name).Equal("configured")
+		gt.String(t, spans[0].Parent.TraceID().String()).Equal("0123456789abcdef0123456789abcdef")
+		gt.String(t, spans[0].Parent.SpanID().String()).Equal("0123456789abcdef")
+	}
+	gt.NoError(t, root.Close(context.Background())).Required()
+}
+
 func TestAttributeFormatIsSorted(t *testing.T) {
 	pbt.Check(t, func(pt *pbt.T) {
 		n := pbt.IntRange(1, 25).Draw(pt, "count")

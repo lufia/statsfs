@@ -25,3 +25,29 @@ down after its last context closes.
 
 The `state` package does not import go-fuse. The FUSE adapter is Linux-oriented;
 Plan 9 requires a separate 9P adapter and cannot mount this FUSE implementation.
+
+## Creating spans
+
+Open `clone` and `trace` read-write. Write trace settings to that open file
+before the first read; the read creates the context and returns its ID.
+Closing without reading creates nothing. After the first read, further
+writes fail and reads return the rest of the ID followed by EOF.
+
+```bash
+exec {ctxfd}<>mtpt/clone
+printf 'traceparent %s\n' "$incoming" >&"$ctxfd"
+read -r ctx <&"$ctxfd"
+
+exec {spanfd}<>"mtpt/$ctx/trace"
+printf '%s\n' 'name fetch data' >&"$spanfd"
+read -r span <&"$spanfd"
+cat "mtpt/$span/tracectl"
+
+exec {spanfd}<&-
+exec {ctxfd}<&-
+```
+
+`tracectl` is read-only. `name` sets the new span's initial name; on a
+spanless `clone` it is ignored. A `traceparent` supplied to `trace` overrides
+the parent context for that span. Resource and inherited attributes are
+snapshotted when the context is created by the first read.
