@@ -27,39 +27,6 @@ type Provider interface {
 
 type ProviderFactory func(resourceAttributes map[string]string) (Provider, error)
 
-// TraceConfig contains per-open settings used when a context is created.
-type TraceConfig struct {
-	name   string
-	parent context.Context
-}
-
-func (c *TraceConfig) Write(text string) error {
-	if text == "" {
-		return nil
-	}
-	next := *c
-	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-		key, value, ok := strings.Cut(line, " ")
-		if !ok || value == "" {
-			return fmt.Errorf("%w: trace control command %q", ErrInvalidInput, line)
-		}
-		switch key {
-		case "name":
-			next.name = value
-		case "traceparent":
-			parent, err := extractTraceparent(value)
-			if err != nil {
-				return err
-			}
-			next.parent = parent
-		default:
-			return fmt.Errorf("%w: unknown trace control command %q", ErrInvalidInput, key)
-		}
-	}
-	*c = next
-	return nil
-}
-
 type Manager struct {
 	mu sync.Mutex
 
@@ -80,6 +47,7 @@ type Context struct {
 	parent             context.Context
 	span               trace.Span
 	spanName           string
+	stopped            bool
 	closed             bool
 }
 
@@ -116,10 +84,6 @@ func (m *Manager) ResourceAttributes() string {
 }
 
 func (m *Manager) NewRoot() (*Context, error) {
-	return m.NewRootWithConfig(TraceConfig{})
-}
-
-func (m *Manager) NewRootWithConfig(config TraceConfig) (*Context, error) {
 	if m.providerFactory == nil {
 		return nil, errors.New("provider factory is required")
 	}
@@ -147,9 +111,6 @@ func (m *Manager) NewRootWithConfig(config TraceConfig) (*Context, error) {
 		resourceAttributes: resourceAttributes,
 		attributes:         make(map[string]string),
 		parent:             context.Background(),
-	}
-	if config.parent != nil {
-		root.parent = config.parent
 	}
 	m.contexts[id] = root
 	m.mu.Unlock()
@@ -189,11 +150,7 @@ func (c *Context) AppendAttributes(text string) error {
 	return nil
 }
 
-func (c *Context) StartChild() (*Context, error) {
-	return c.StartChildWithConfig(TraceConfig{})
-}
-
-func (c *Context) StartChildWithConfig(config TraceConfig) (*Context, error) {
+func (c *Context) Clone() (*Context, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -202,17 +159,9 @@ func (c *Context) StartChildWithConfig(config TraceConfig) (*Context, error) {
 
 	parent := c.parent
 	if c.span != nil {
-		parent = trace.ContextWithSpan(parent, c.span)
-	}
-	if config.parent != nil {
-		parent = config.parent
+		parent = trace.ContextWithSpanContext(context.Background(), c.span.SpanContext())
 	}
 	attrs := cloneMap(c.attributes)
-	childCtx, span := c.provider.provider.Tracer("otelfs").Start(
-		parent,
-		config.name,
-		trace.WithAttributes(toOTelAttributes(attrs)...),
-	)
 
 	m := c.manager
 	m.mu.Lock()
@@ -225,9 +174,7 @@ func (c *Context) StartChildWithConfig(config TraceConfig) (*Context, error) {
 		provider:           c.provider,
 		resourceAttributes: cloneMap(c.resourceAttributes),
 		attributes:         attrs,
-		parent:             childCtx,
-		span:               span,
-		spanName:           config.name,
+		parent:             parent,
 	}
 	m.contexts[id] = child
 	m.mu.Unlock()
@@ -257,11 +204,13 @@ func (c *Context) SetSpanName(name string) error {
 	if c.closed {
 		return ErrClosed
 	}
-	if c.span == nil {
-		return nil
+	if c.stopped {
+		return fmt.Errorf("%w: span already stopped", ErrInvalidInput)
 	}
 	c.spanName = name
-	c.span.SetName(name)
+	if c.span != nil {
+		c.span.SetName(name)
+	}
 	return nil
 }
 
@@ -270,10 +219,18 @@ func (c *Context) TraceControl() string {
 	defer c.mu.Unlock()
 
 	var lines []string
+	switch {
+	case c.stopped:
+		lines = append(lines, "state stopped")
+	case c.span != nil:
+		lines = append(lines, "state running")
+	default:
+		lines = append(lines, "state pending")
+	}
+	if c.spanName != "" {
+		lines = append(lines, "name "+c.spanName)
+	}
 	if c.span != nil {
-		if c.spanName != "" {
-			lines = append(lines, "name "+c.spanName)
-		}
 		var carrier propagation.MapCarrier = make(propagation.MapCarrier)
 		propagation.TraceContext{}.Inject(trace.ContextWithSpan(c.parent, c.span), carrier)
 		if value := carrier.Get("traceparent"); value != "" {
@@ -298,45 +255,48 @@ func (c *Context) WriteTraceControl(text string) error {
 		return nil
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	var spanName string
-	var parent context.Context
-	setName := false
-	setParent := false
-	for _, line := range lines {
-		key, value, ok := strings.Cut(line, " ")
-		if !ok || value == "" {
-			return fmt.Errorf("%w: trace control command %q", ErrInvalidInput, line)
-		}
-		switch key {
-		case "name":
-			spanName = value
-			setName = true
-		case "traceparent":
-			var err error
-			parent, err = extractTraceparent(value)
-			if err != nil {
-				return err
-			}
-			setParent = true
-		default:
-			return fmt.Errorf("%w: unknown trace control command %q", ErrInvalidInput, key)
-		}
+	if len(lines) != 1 {
+		return fmt.Errorf("%w: expected one trace control command per write", ErrInvalidInput)
 	}
-
+	line := lines[0]
+	key, value, hasValue := strings.Cut(line, " ")
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return ErrClosed
 	}
-	if setParent && c.span != nil {
-		return fmt.Errorf("%w: cannot change traceparent after span start", ErrInvalidInput)
-	}
-	if setName && c.span != nil {
-		c.spanName = spanName
-		c.span.SetName(spanName)
-	}
-	if setParent {
+	switch key {
+	case "name":
+		if !hasValue || value == "" || c.stopped {
+			return fmt.Errorf("%w: invalid name or stopped span", ErrInvalidInput)
+		}
+		c.spanName = value
+		if c.span != nil {
+			c.span.SetName(value)
+		}
+	case "traceparent":
+		if !hasValue || value == "" || c.span != nil {
+			return fmt.Errorf("%w: invalid traceparent or span already started", ErrInvalidInput)
+		}
+		parent, err := extractTraceparent(value)
+		if err != nil {
+			return err
+		}
 		c.parent = parent
+	case "start":
+		if hasValue || c.span != nil {
+			return fmt.Errorf("%w: invalid start or span already started", ErrInvalidInput)
+		}
+		_, c.span = c.provider.provider.Tracer("otelfs").Start(c.parent, c.spanName,
+			trace.WithAttributes(toOTelAttributes(c.attributes)...))
+	case "stop":
+		if hasValue || c.span == nil || c.stopped {
+			return fmt.Errorf("%w: invalid stop or span not running", ErrInvalidInput)
+		}
+		c.span.End()
+		c.stopped = true
+	default:
+		return fmt.Errorf("%w: unknown trace control command %q", ErrInvalidInput, key)
 	}
 	return nil
 }
@@ -348,8 +308,9 @@ func (c *Context) Close(ctx context.Context) error {
 		return nil
 	}
 	c.closed = true
-	if c.span != nil {
+	if c.span != nil && !c.stopped {
 		c.span.End()
+		c.stopped = true
 	}
 	c.mu.Unlock()
 
@@ -403,7 +364,7 @@ func (m *Manager) CloseAll(ctx context.Context) error {
 }
 
 func (c *Context) applyAttributesLocked() {
-	if c.span == nil {
+	if c.span == nil || c.stopped {
 		return
 	}
 	c.span.SetAttributes(toOTelAttributes(c.attributes)...)

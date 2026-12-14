@@ -42,21 +42,7 @@ func TestContentNodeReturnsWriteError(t *testing.T) {
 	gt.Number(t, written).Equal(uint32(0))
 }
 
-func TestIDHandleDiscardsUnstartedConfiguration(t *testing.T) {
-	started := false
-	handle := &idHandle{start: func(state.TraceConfig) (*state.Context, error) {
-		started = true
-		return nil, nil
-	}}
-	written, errno := handle.Write(context.Background(), []byte("name test\n"), 0)
-	gt.Value(t, errno).Equal(syscall.Errno(0))
-	gt.Number(t, written).Equal(uint32(len("name test\n")))
-	gt.Value(t, handle.Release(context.Background())).Equal(syscall.Errno(0))
-	gt.Value(t, started).Equal(false)
-}
-
 var _ = (fs.FileReader)((*idHandle)(nil))
-var _ = (fs.FileWriter)((*idHandle)(nil))
 var _ = (fs.FileReleaser)((*idHandle)(nil))
 var _ = (fs.FileReader)((*bufferHandle)(nil))
 var _ = (fs.FileWriter)((*bufferHandle)(nil))

@@ -30,19 +30,35 @@ func checkTrace(path string) error {
 	if err != nil {
 		return fmt.Errorf("read trace: %w", err)
 	}
-	var span struct {
-		Name       string
-		Parent     struct{ TraceID, SpanID string }
-		Attributes []map[string]string
-		Resource   map[string]string
+	type spanData struct {
+		Name        string
+		SpanContext struct{ TraceID, SpanID string }
+		Parent      struct{ TraceID, SpanID string }
+		Attributes  []map[string]string
+		Resource    map[string]string
 	}
-	if err := json.Unmarshal(data, &span); err != nil {
-		return fmt.Errorf("decode trace: %w", err)
+	spans := make(map[string]spanData)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var span spanData
+		if err := decoder.Decode(&span); err == io.EOF {
+			break
+		} else if err != nil {
+			return fmt.Errorf("decode trace: %w", err)
+		}
+		if _, exists := spans[span.Name]; exists {
+			return fmt.Errorf("duplicate span %q", span.Name)
+		}
+		spans[span.Name] = span
 	}
-	if span.Name != "integration test" ||
-		span.Parent.TraceID != "fedcba9876543210fedcba9876543210" ||
-		span.Parent.SpanID != "fedcba9876543210" {
-		return fmt.Errorf("unexpected span name or parent: %s", data)
+	span, childExists := spans["integration test"]
+	parent, parentExists := spans["parent span"]
+	if len(spans) != 2 || !childExists || !parentExists ||
+		parent.Parent.TraceID != "0123456789abcdef0123456789abcdef" ||
+		parent.Parent.SpanID != "0123456789abcdef" ||
+		span.Parent.TraceID != parent.SpanContext.TraceID ||
+		span.Parent.SpanID != parent.SpanContext.SpanID {
+		return fmt.Errorf("unexpected spans or parent relationships: %s", data)
 	}
 	attrs := make(map[string]string)
 	for _, item := range span.Attributes {
@@ -50,29 +66,22 @@ func checkTrace(path string) error {
 			attrs[key] = value
 		}
 	}
-	if attrs["alpha"] != "shared" || attrs["zeta"] != "parent" ||
+	if attrs["alpha"] != "shared" || attrs["zeta"] != "parent" || attrs["child.value"] != "before-start" ||
 		span.Resource["service.name"] != "worker-a" {
 		return fmt.Errorf("unexpected span attributes or resource: %s", data)
 	}
-	var formatted bytes.Buffer
-	if err := json.Indent(&formatted, data, "", "  "); err != nil {
-		return fmt.Errorf("format trace: %w", err)
-	}
-	fmt.Printf("Validated trace:\n%s\n", formatted.Bytes())
+	fmt.Printf("Validated traces:\n%s", data)
 	return nil
 }
 
 func checkClone(path string) (err error) {
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	file, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open clone: %w", err)
 	}
 	defer func() {
 		err = errors.Join(err, file.Close())
 	}()
-	if _, err := file.WriteString("name ignored\n"); err != nil {
-		return fmt.Errorf("write clone: %w", err)
-	}
 	var id strings.Builder
 	buf := make([]byte, 1)
 	for {

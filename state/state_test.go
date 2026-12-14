@@ -65,7 +65,7 @@ func TestRootSnapshotsResourceAndChildrenCopyAttributes(t *testing.T) {
 	gt.String(t, root.ResourceAttributes()).Equal("service.name worker-a\n")
 	gt.NoError(t, root.AppendAttributes("zeta parent\nalpha shared\n")).Required()
 
-	child, err := root.StartChild()
+	child, err := root.Clone()
 	gt.NoError(t, err).Required()
 	gt.NoError(t, child.AppendAttributes("beta child\n")).Required()
 	gt.NoError(t, root.AppendAttributes("zeta changed\n")).Required()
@@ -87,28 +87,46 @@ func TestRootSnapshotsResourceAndChildrenCopyAttributes(t *testing.T) {
 }
 
 func TestTraceparentAndSpanName(t *testing.T) {
+	var provider *testProvider
 	manager := NewManager(func(attrs map[string]string) (Provider, error) {
-		return newTestProvider(attrs), nil
+		provider = newTestProvider(attrs)
+		return provider, nil
 	})
 	root, err := manager.NewRoot()
 	gt.NoError(t, err).Required()
 
 	const incoming = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
-	gt.NoError(t, root.SetTraceparent(incoming)).Required()
-	child, err := root.StartChild()
+	gt.NoError(t, root.WriteTraceControl("traceparent "+incoming+"\n")).Required()
+	gt.NoError(t, root.WriteTraceControl("name parent\n")).Required()
+	gt.NoError(t, root.AppendAttributes("component parent\n")).Required()
+	gt.NoError(t, root.WriteTraceControl("start\n")).Required()
+	gt.String(t, root.TraceControl()).Contains("state running\n")
+	gt.Error(t, root.WriteTraceControl("start\n")).Is(ErrInvalidInput)
+	gt.Error(t, root.WriteTraceControl("traceparent "+incoming+"\n")).Is(ErrInvalidInput)
+	child, err := root.Clone()
 	gt.NoError(t, err).Required()
-	gt.NoError(t, child.SetSpanName("fetch data")).Required()
-	before := child.TraceControl()
-	gt.String(t, before).Contains("name fetch data\n")
-	gt.String(t, before).Contains("traceparent 00-0123456789abcdef0123456789abcdef-")
-	gt.Error(t, child.WriteTraceControl("name partial\ntraceparent invalid\n"))
-	gt.String(t, child.TraceControl()).Equal(before)
-	gt.Error(t, child.SetTraceparent(incoming))
-	gt.Error(t, root.SetTraceparent("invalid"))
-	gt.NoError(t, root.SetSpanName("ignored")).Required()
-	gt.String(t, root.TraceControl()).Contains("traceparent " + incoming + "\n")
-
+	gt.String(t, child.TraceControl()).Contains("state pending\n")
+	gt.Error(t, child.WriteTraceControl("stop\n")).Is(ErrInvalidInput)
+	gt.NoError(t, child.WriteTraceControl("name fetch data\n")).Required()
+	gt.NoError(t, child.AppendAttributes("child.value configured-before-start\n")).Required()
+	gt.NoError(t, child.WriteTraceControl("start\n")).Required()
+	gt.String(t, child.TraceControl()).Contains("name fetch data\n")
+	parentSpan := root.span.SpanContext()
+	gt.NoError(t, child.WriteTraceControl("stop\n")).Required()
+	gt.String(t, child.TraceControl()).Contains("state stopped\n")
+	gt.Error(t, child.WriteTraceControl("stop\n")).Is(ErrInvalidInput)
+	gt.Error(t, child.WriteTraceControl("start\n")).Is(ErrInvalidInput)
 	gt.NoError(t, child.Close(context.Background())).Required()
+	spans := provider.exporter.GetSpans()
+	gt.Array(t, spans).Length(1)
+	if len(spans) == 1 {
+		gt.String(t, spans[0].Name).Equal("fetch data")
+		gt.Value(t, spans[0].Parent.SpanID()).Equal(parentSpan.SpanID())
+		gt.Array(t, spans[0].Attributes).Has(attribute.String("component", "parent"))
+		gt.Array(t, spans[0].Attributes).Has(attribute.String("child.value", "configured-before-start"))
+	}
+	gt.NoError(t, root.WriteTraceControl("stop\n")).Required()
+	gt.Array(t, provider.exporter.GetSpans()).Length(2)
 	gt.NoError(t, root.Close(context.Background())).Required()
 }
 
@@ -121,7 +139,7 @@ func TestNewRootReturnsProviderFactoryError(t *testing.T) {
 	gt.Error(t, err).Is(want)
 }
 
-func TestTraceConfigIsAppliedAtSpanStart(t *testing.T) {
+func TestCloneSnapshotsParentAndCloseStopsSpan(t *testing.T) {
 	var provider *testProvider
 	manager := NewManager(func(attrs map[string]string) (Provider, error) {
 		provider = newTestProvider(attrs)
@@ -129,11 +147,14 @@ func TestTraceConfigIsAppliedAtSpanStart(t *testing.T) {
 	})
 	root, err := manager.NewRoot()
 	gt.NoError(t, err).Required()
-	var config TraceConfig
-	gt.NoError(t, config.Write("name configured\ntraceparent 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\n")).Required()
-	gt.Error(t, config.Write("name wrong\ntraceparent invalid\n")).Is(ErrInvalidInput)
-	child, err := root.StartChildWithConfig(config)
+	const incoming = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	gt.NoError(t, root.WriteTraceControl("traceparent "+incoming+"\n")).Required()
+	child, err := root.Clone()
 	gt.NoError(t, err).Required()
+	gt.NoError(t, root.WriteTraceControl("name later-parent\n")).Required()
+	gt.NoError(t, root.WriteTraceControl("start\n")).Required()
+	gt.NoError(t, child.WriteTraceControl("name configured\n")).Required()
+	gt.NoError(t, child.WriteTraceControl("start\n")).Required()
 	gt.NoError(t, child.Close(context.Background())).Required()
 	spans := provider.exporter.GetSpans()
 	gt.Array(t, spans).Length(1)
@@ -142,6 +163,21 @@ func TestTraceConfigIsAppliedAtSpanStart(t *testing.T) {
 		gt.String(t, spans[0].Parent.TraceID().String()).Equal("0123456789abcdef0123456789abcdef")
 		gt.String(t, spans[0].Parent.SpanID().String()).Equal("0123456789abcdef")
 	}
+	gt.NoError(t, root.Close(context.Background())).Required()
+}
+
+func TestClosingUnstartedContextDoesNotExport(t *testing.T) {
+	var provider *testProvider
+	manager := NewManager(func(attrs map[string]string) (Provider, error) {
+		provider = newTestProvider(attrs)
+		return provider, nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	child, err := root.Clone()
+	gt.NoError(t, err).Required()
+	gt.NoError(t, child.Close(context.Background())).Required()
+	gt.Array(t, provider.exporter.GetSpans()).Length(0)
 	gt.NoError(t, root.Close(context.Background())).Required()
 }
 

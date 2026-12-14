@@ -28,26 +28,31 @@ Plan 9 requires a separate 9P adapter and cannot mount this FUSE implementation.
 
 ## Creating spans
 
-Open `clone` and `trace` read-write. Write trace settings to that open file
-before the first read; the read creates the context and returns its ID.
-Closing without reading creates nothing. After the first read, further
-writes fail and reads return the rest of the ID followed by EOF.
+Opening `clone` creates a context and reading it returns the context ID.
+Opening a context's `clone` creates a child with snapshots of its attributes,
+resource and current trace context; it does not start a span.
 
 ```bash
-exec {ctxfd}<>mtpt/clone
-printf 'traceparent %s\n' "$incoming" >&"$ctxfd"
+exec {ctxfd}<mtpt/clone
 read -r ctx <&"$ctxfd"
+printf 'traceparent %s\n' "$incoming" >"mtpt/$ctx/tracectl"
+printf '%s\n' 'component worker' >"mtpt/$ctx/attr"
+printf '%s\n' 'name fetch data' >"mtpt/$ctx/tracectl"
+printf '%s\n' 'start' >"mtpt/$ctx/tracectl"
 
-exec {spanfd}<>"mtpt/$ctx/trace"
-printf '%s\n' 'name fetch data' >&"$spanfd"
-read -r span <&"$spanfd"
-cat "mtpt/$span/tracectl"
-
-exec {spanfd}<&-
+exec {childfd}<"mtpt/$ctx/clone"
+read -r child <&"$childfd"
+printf '%s\n' 'name parse data' >"mtpt/$child/tracectl"
+printf '%s\n' 'start' >"mtpt/$child/tracectl"
+printf '%s\n' 'stop' >"mtpt/$child/tracectl"
+exec {childfd}<&-
+printf '%s\n' 'stop' >"mtpt/$ctx/tracectl"
 exec {ctxfd}<&-
 ```
 
-`tracectl` is read-only. `name` sets the new span's initial name; on a
-spanless `clone` it is ignored. A `traceparent` supplied to `trace` overrides
-the parent context for that span. Resource and inherited attributes are
-snapshotted when the context is created by the first read.
+`tracectl` accepts one command per write. Set `name` and `traceparent` before
+`start`; attributes already in `attr` are included at span start. `name` and
+attributes may also be updated while the span is running. `tracectl` reports
+`state pending`, `state running` or `state stopped` and the current trace
+context when present. A span can be started and stopped once; closing a context
+automatically stops a running span, but does not start a pending one.
