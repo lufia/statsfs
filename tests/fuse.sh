@@ -105,42 +105,6 @@ exec {dupfd}<&-
 exec {spanfd}<&-
 wait_until grep -q '"Name":"integration test"' "$dir/stdout"
 
-python3 - "$dir/stdout" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as file:
-    output = file.read()
-span = json.loads(output)
-assert span["Name"] == "integration test", span
-assert span["Parent"]["TraceID"] == "fedcba9876543210fedcba9876543210", span
-assert span["Parent"]["SpanID"] == "fedcba9876543210", span
-attributes = {key: value for item in span["Attributes"] for key, value in item.items()}
-assert attributes["alpha"] == "shared", attributes
-assert attributes["zeta"] == "parent", attributes
-resource = span["Resource"]
-assert resource["service.name"] == "worker-a", resource
-print("Validated trace:")
-print(json.dumps(span, indent=2))
-PY
-
-python3 - "$mnt/clone" <<'PY'
-import os
-import sys
-
-fd = os.open(sys.argv[1], os.O_RDWR)
-try:
-    os.write(fd, b"name ignored\n")
-    data = b""
-    while True:
-        part = os.read(fd, 1)
-        if not part:
-            break
-        data += part
-    assert data.startswith(b"ctx-") and data.endswith(b"\n"), data
-    assert os.read(fd, 1) == b""
-finally:
-    os.close(fd)
-PY
+sh tests/check.go "$dir/stdout" "$mnt/clone"
 
 printf '%s\n' 'FUSE integration test passed'
