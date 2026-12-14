@@ -120,6 +120,8 @@ assert attributes["alpha"] == "shared", attributes
 assert attributes["zeta"] == "parent", attributes
 resource = span["Resource"]
 assert resource["service.name"] == "worker-a", resource
+print("Validated trace:")
+print(json.dumps(span, indent=2))
 PY
 
 python3 - "$mnt/clone" <<'PY'
