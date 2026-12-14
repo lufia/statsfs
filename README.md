@@ -35,24 +35,23 @@ resource and current trace context; it does not start a span.
 ```bash
 exec {ctxfd}<mtpt/clone
 read -r ctx <&"$ctxfd"
-printf 'traceparent %s\n' "$incoming" >"mtpt/$ctx/tracectl"
-printf '%s\n' 'component worker' >"mtpt/$ctx/attr"
-printf '%s\n' 'name fetch data' >"mtpt/$ctx/tracectl"
-printf '%s\n' 'start' >"mtpt/$ctx/tracectl"
+echo "traceparent $incoming" >"mtpt/$ctx/tracectl"
+echo 'component worker' >"mtpt/$ctx/attr"
+echo 'name fetch data' >"mtpt/$ctx/tracectl"
+echo 'start' >"mtpt/$ctx/tracectl"
 
 exec {childfd}<"mtpt/$ctx/clone"
 read -r child <&"$childfd"
-printf '%s\n' 'name parse data' >"mtpt/$child/tracectl"
-printf '%s\n' 'start' >"mtpt/$child/tracectl"
-printf '%s\n' 'stop' >"mtpt/$child/tracectl"
+echo 'name parse data' >"mtpt/$child/tracectl"
+echo 'start' >"mtpt/$child/tracectl"
+echo 'stop' >"mtpt/$child/tracectl"
 exec {childfd}<&-
-printf '%s\n' 'stop' >"mtpt/$ctx/tracectl"
+echo 'stop' >"mtpt/$ctx/tracectl"
 exec {ctxfd}<&-
 ```
 
 `tracectl` accepts one command per write. Set `name` and `traceparent` before
 `start`; attributes already in `attr` are included at span start. `name` and
 attributes may also be updated while the span is running. `tracectl` reports
-`state pending`, `state running` or `state stopped` and the current trace
-context when present. A span can be started and stopped once; closing a context
+the name and current trace context when present. A span can be started and stopped once; closing a context
 automatically stops a running span, but does not start a pending one.

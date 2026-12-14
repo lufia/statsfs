@@ -219,14 +219,6 @@ func (c *Context) TraceControl() string {
 	defer c.mu.Unlock()
 
 	var lines []string
-	switch {
-	case c.stopped:
-		lines = append(lines, "state stopped")
-	case c.span != nil:
-		lines = append(lines, "state running")
-	default:
-		lines = append(lines, "state pending")
-	}
 	if c.spanName != "" {
 		lines = append(lines, "name "+c.spanName)
 	}
