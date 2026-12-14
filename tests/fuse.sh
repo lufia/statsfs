@@ -105,6 +105,6 @@ exec {dupfd}<&-
 exec {spanfd}<&-
 wait_until grep -q '"Name":"integration test"' "$dir/stdout"
 
-sh tests/check.go "$dir/stdout" "$mnt/clone"
+go run tests/check.go "$dir/stdout" "$mnt/clone"
 
 printf '%s\n' 'FUSE integration test passed'
