@@ -27,6 +27,39 @@ type Provider interface {
 
 type ProviderFactory func(resourceAttributes map[string]string) (Provider, error)
 
+// TraceConfig contains per-open settings used when a context is created.
+type TraceConfig struct {
+	name   string
+	parent context.Context
+}
+
+func (c *TraceConfig) Write(text string) error {
+	if text == "" {
+		return nil
+	}
+	next := *c
+	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		key, value, ok := strings.Cut(line, " ")
+		if !ok || value == "" {
+			return fmt.Errorf("%w: trace control command %q", ErrInvalidInput, line)
+		}
+		switch key {
+		case "name":
+			next.name = value
+		case "traceparent":
+			parent, err := extractTraceparent(value)
+			if err != nil {
+				return err
+			}
+			next.parent = parent
+		default:
+			return fmt.Errorf("%w: unknown trace control command %q", ErrInvalidInput, key)
+		}
+	}
+	*c = next
+	return nil
+}
+
 type Manager struct {
 	mu sync.Mutex
 
@@ -83,6 +116,10 @@ func (m *Manager) ResourceAttributes() string {
 }
 
 func (m *Manager) NewRoot() (*Context, error) {
+	return m.NewRootWithConfig(TraceConfig{})
+}
+
+func (m *Manager) NewRootWithConfig(config TraceConfig) (*Context, error) {
 	if m.providerFactory == nil {
 		return nil, errors.New("provider factory is required")
 	}
@@ -110,6 +147,9 @@ func (m *Manager) NewRoot() (*Context, error) {
 		resourceAttributes: resourceAttributes,
 		attributes:         make(map[string]string),
 		parent:             context.Background(),
+	}
+	if config.parent != nil {
+		root.parent = config.parent
 	}
 	m.contexts[id] = root
 	m.mu.Unlock()
@@ -150,6 +190,10 @@ func (c *Context) AppendAttributes(text string) error {
 }
 
 func (c *Context) StartChild() (*Context, error) {
+	return c.StartChildWithConfig(TraceConfig{})
+}
+
+func (c *Context) StartChildWithConfig(config TraceConfig) (*Context, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -160,10 +204,13 @@ func (c *Context) StartChild() (*Context, error) {
 	if c.span != nil {
 		parent = trace.ContextWithSpan(parent, c.span)
 	}
+	if config.parent != nil {
+		parent = config.parent
+	}
 	attrs := cloneMap(c.attributes)
 	childCtx, span := c.provider.provider.Tracer("otelfs").Start(
 		parent,
-		"",
+		config.name,
 		trace.WithAttributes(toOTelAttributes(attrs)...),
 	)
 
@@ -180,6 +227,7 @@ func (c *Context) StartChild() (*Context, error) {
 		attributes:         attrs,
 		parent:             childCtx,
 		span:               span,
+		spanName:           config.name,
 	}
 	m.contexts[id] = child
 	m.mu.Unlock()

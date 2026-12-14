@@ -93,7 +93,7 @@ func (n *contextNode) OnAdd(ctx context.Context) {
 
 	traceCtl := n.NewPersistentInode(ctx, newContentNode(
 		n.current.TraceControl,
-		n.current.WriteTraceControl,
+		nil,
 	), fs.StableAttr{Mode: syscall.S_IFREG})
 	n.AddChild("tracectl", traceCtl, false)
 }
@@ -108,23 +108,11 @@ type cloneNode struct {
 	root *Root
 }
 
-func (n *cloneNode) Open(ctx context.Context, _ uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	current, err := n.root.manager.NewRoot()
-	if err != nil {
-		return nil, 0, toErrno(err)
+func (n *cloneNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	if flags&syscall.O_ACCMODE != syscall.O_RDWR {
+		return nil, 0, syscall.EACCES
 	}
-	if err := n.root.addContext(ctx, current); err != nil {
-		_ = current.Close(ctx)
-		return nil, 0, syscall.EIO
-	}
-	return &idHandle{
-		data: []byte(current.ID() + "\n"),
-		close: func(ctx context.Context) syscall.Errno {
-			err := current.Close(ctx)
-			n.root.removeContext(current.ID())
-			return toErrno(err)
-		},
-	}, fuse.FOPEN_DIRECT_IO, 0
+	return &idHandle{root: n.root, start: n.root.manager.NewRootWithConfig}, fuse.FOPEN_DIRECT_IO | fuse.FOPEN_NONSEEKABLE, 0
 }
 
 func (n *cloneNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -138,23 +126,11 @@ type traceNode struct {
 	parent *state.Context
 }
 
-func (n *traceNode) Open(ctx context.Context, _ uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	current, err := n.parent.StartChild()
-	if err != nil {
-		return nil, 0, toErrno(err)
+func (n *traceNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	if flags&syscall.O_ACCMODE != syscall.O_RDWR {
+		return nil, 0, syscall.EACCES
 	}
-	if err := n.root.addContext(ctx, current); err != nil {
-		_ = current.Close(ctx)
-		return nil, 0, syscall.EIO
-	}
-	return &idHandle{
-		data: []byte(current.ID() + "\n"),
-		close: func(ctx context.Context) syscall.Errno {
-			err := current.Close(ctx)
-			n.root.removeContext(current.ID())
-			return toErrno(err)
-		},
-	}, fuse.FOPEN_DIRECT_IO, 0
+	return &idHandle{root: n.root, start: n.parent.StartChildWithConfig}, fuse.FOPEN_DIRECT_IO | fuse.FOPEN_NONSEEKABLE, 0
 }
 
 func (n *traceNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -177,6 +153,9 @@ func (n *contentNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint
 	access := flags & syscall.O_ACCMODE
 	readable := access == syscall.O_RDONLY || access == syscall.O_RDWR
 	writable := access == syscall.O_WRONLY || access == syscall.O_RDWR
+	if writable && n.replace == nil {
+		return nil, 0, syscall.EACCES
+	}
 
 	data := []byte(n.read())
 	return &bufferHandle{
@@ -188,6 +167,9 @@ func (n *contentNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint
 }
 
 func (n *contentNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	if n.replace == nil {
+		return syscall.EACCES
+	}
 	size, ok := in.GetSize()
 	if !ok || size != 0 {
 		return syscall.EOPNOTSUPP
@@ -197,33 +179,93 @@ func (n *contentNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.Se
 
 func (n *contentNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	out.Mode = syscall.S_IFREG | 0644
+	if n.replace == nil {
+		out.Mode = syscall.S_IFREG | 0444
+	}
 	out.Size = uint64(len(n.read()))
 	return 0
 }
 
 type idHandle struct {
-	data      []byte
-	close     func(context.Context) syscall.Errno
-	closeOnce sync.Once
-	closeErr  syscall.Errno
+	mu       sync.Mutex
+	root     *Root
+	start    func(state.TraceConfig) (*state.Context, error)
+	config   state.TraceConfig
+	current  *state.Context
+	data     []byte
+	pos      int
+	started  bool
+	startErr syscall.Errno
+	closed   bool
 }
 
-func (h *idHandle) Read(_ context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
-	return readData(h.data, dest, off)
+func (h *idHandle) Write(_ context.Context, data []byte, _ int64) (uint32, syscall.Errno) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0, syscall.EBADF
+	}
+	if h.started {
+		return 0, syscall.EPERM
+	}
+	if err := h.config.Write(string(data)); err != nil {
+		return 0, toErrno(err)
+	}
+	return uint32(len(data)), 0
+}
+
+func (h *idHandle) Read(ctx context.Context, dest []byte, _ int64) (fuse.ReadResult, syscall.Errno) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil, syscall.EBADF
+	}
+	if len(dest) == 0 {
+		return fuse.ReadResultData(nil), 0
+	}
+	if !h.started {
+		h.started = true
+		current, err := h.start(h.config)
+		if err != nil {
+			h.startErr = toErrno(err)
+			return nil, h.startErr
+		}
+		if err := h.root.addContext(ctx, current); err != nil {
+			if closeErr := current.Close(context.Background()); closeErr != nil {
+				log.Printf("otelfs: cleanup after add context: %v", closeErr)
+			}
+			h.startErr = syscall.EIO
+			return nil, h.startErr
+		}
+		if h.startErr != 0 {
+			return nil, h.startErr
+		}
+		h.current = current
+		h.data = []byte(current.ID() + "\n")
+	}
+	n := copy(dest, h.data[h.pos:])
+	h.pos += n
+	return fuse.ReadResultData(dest[:n]), 0
 }
 
 func (h *idHandle) Release(_ context.Context) syscall.Errno {
-	h.closeOnce.Do(func() {
-		if h.close != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			h.closeErr = h.close(ctx)
-			if h.closeErr != 0 {
-				log.Printf("otelfs: closing context: %v", h.closeErr)
-			}
-		}
-	})
-	return h.closeErr
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0
+	}
+	h.closed = true
+	if h.current == nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := h.current.Close(ctx)
+	h.root.removeContext(h.current.ID())
+	if err != nil {
+		log.Printf("otelfs: closing context: %v", err)
+	}
+	return toErrno(err)
 }
 
 type bufferHandle struct {

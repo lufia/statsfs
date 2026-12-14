@@ -42,28 +42,21 @@ func TestContentNodeReturnsWriteError(t *testing.T) {
 	gt.Number(t, written).Equal(uint32(0))
 }
 
-func TestIDHandleReadsOneLineAndClosesOnce(t *testing.T) {
-	closed := 0
-	handle := &idHandle{
-		data: []byte("ctx-1\n"),
-		close: func(context.Context) syscall.Errno {
-			closed++
-			return 0
-		},
-	}
-	buffer := make([]byte, 32)
-	result, errno := handle.Read(context.Background(), buffer, 0)
+func TestIDHandleDiscardsUnstartedConfiguration(t *testing.T) {
+	started := false
+	handle := &idHandle{start: func(state.TraceConfig) (*state.Context, error) {
+		started = true
+		return nil, nil
+	}}
+	written, errno := handle.Write(context.Background(), []byte("name test\n"), 0)
 	gt.Value(t, errno).Equal(syscall.Errno(0))
-	data, errno := result.Bytes(buffer)
-	gt.Value(t, errno).Equal(syscall.Errno(0))
-	gt.Value(t, string(data)).Equal("ctx-1\n")
-
+	gt.Number(t, written).Equal(uint32(len("name test\n")))
 	gt.Value(t, handle.Release(context.Background())).Equal(syscall.Errno(0))
-	gt.Value(t, handle.Release(context.Background())).Equal(syscall.Errno(0))
-	gt.Number(t, closed).Equal(1)
+	gt.Value(t, started).Equal(false)
 }
 
 var _ = (fs.FileReader)((*idHandle)(nil))
+var _ = (fs.FileWriter)((*idHandle)(nil))
 var _ = (fs.FileReleaser)((*idHandle)(nil))
 var _ = (fs.FileReader)((*bufferHandle)(nil))
 var _ = (fs.FileWriter)((*bufferHandle)(nil))

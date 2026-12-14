@@ -49,19 +49,43 @@ wait_until mountpoint -q "$dir/mnt"
 mnt=$dir/mnt
 
 printf '%s\n' 'service.name worker-a' >"$mnt/attr"
-exec {ctxfd}<"$mnt/clone"
-read -r ctx <&"$ctxfd" || fail 'cannot read root context ID'
-[[ -d "$mnt/$ctx" ]] || fail 'missing root context'
-printf '%s\n' 'zeta parent' 'alpha shared' >"$mnt/$ctx/attr"
+exec {discardfd}<>"$mnt/clone"
+printf '%s\n' 'name discarded' >&"$discardfd"
+[[ $(ls -1 "$mnt" | wc -l) -eq 2 ]] || fail 'clone created a context before read'
+exec {discardfd}<&-
+[[ $(ls -1 "$mnt" | wc -l) -eq 2 ]] || fail 'closing unread clone created a context'
 
-if printf '%s\n' 'traceparent invalid' >"$mnt/$ctx/tracectl" 2>/dev/null; then
+exec {ctxfd}<>"$mnt/clone"
+if printf '%s\n' 'traceparent invalid' >&"$ctxfd" 2>/dev/null; then
     fail 'invalid traceparent was accepted'
 fi
+incoming=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01
+printf 'traceparent %s\n' "$incoming" >&"$ctxfd"
+read -r ctx <&"$ctxfd" || fail 'cannot read root context ID'
+[[ -d "$mnt/$ctx" ]] || fail 'missing root context'
+grep -Fxq "traceparent $incoming" "$mnt/$ctx/tracectl" || fail 'parent was not retained'
+if read -r extra <&"$ctxfd"; then fail 'clone did not return EOF'; fi
+if printf '%s\n' 'name too late' >&"$ctxfd" 2>/dev/null; then
+    fail 'clone accepted a write after read'
+fi
+printf '%s\n' 'zeta parent' 'alpha shared' >"$mnt/$ctx/attr"
 
-exec {spanfd}<"$mnt/$ctx/trace"
+if printf '%s\n' 'name invalid' >"$mnt/$ctx/tracectl" 2>/dev/null; then
+    fail 'tracectl accepted a write'
+fi
+
+exec {discardfd}<>"$mnt/$ctx/trace"
+printf '%s\n' 'name discarded' >&"$discardfd"
+exec {discardfd}<&-
+
+exec {spanfd}<>"$mnt/$ctx/trace"
+printf '%s\n' 'name integration test' >&"$spanfd"
 read -r span <&"$spanfd" || fail 'cannot read span context ID'
 [[ -d "$mnt/$span" ]] || fail 'missing span context'
-printf '%s\n' 'name integration test' >"$mnt/$span/tracectl"
+if read -r extra <&"$spanfd"; then fail 'trace did not return EOF'; fi
+if printf '%s\n' 'name too late' >&"$spanfd" 2>/dev/null; then
+    fail 'trace accepted a write after read'
+fi
 grep -Fxq 'name integration test' "$mnt/$span/tracectl" || fail 'span name was not retained'
 grep -Eq '^traceparent 00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$' "$mnt/$span/tracectl" ||
     fail 'span traceparent was not exposed'
@@ -86,6 +110,8 @@ with open(sys.argv[1], encoding="utf-8") as file:
     output = file.read()
 span = json.loads(output)
 assert span["Name"] == "integration test", span
+assert span["Parent"]["TraceID"] == "0123456789abcdef0123456789abcdef", span
+assert span["Parent"]["SpanID"] == "0123456789abcdef", span
 attributes = {key: value for item in span["Attributes"] for key, value in item.items()}
 assert attributes["alpha"] == "shared", attributes
 assert attributes["zeta"] == "parent", attributes
