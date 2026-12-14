@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
+	"log"
 	"sync"
 	"syscall"
 	"time"
@@ -179,15 +179,20 @@ func (n *contentNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint
 	writable := access == syscall.O_WRONLY || access == syscall.O_RDWR
 
 	data := []byte(n.read())
-	if flags&syscall.O_TRUNC != 0 {
-		data = nil
-	}
 	return &bufferHandle{
 		data:     data,
 		readable: readable,
 		writable: writable,
 		replace:  n.replace,
 	}, fuse.FOPEN_DIRECT_IO, 0
+}
+
+func (n *contentNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	size, ok := in.GetSize()
+	if !ok || size != 0 {
+		return syscall.EOPNOTSUPP
+	}
+	return n.Getattr(ctx, fh, out)
 }
 
 func (n *contentNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -213,6 +218,9 @@ func (h *idHandle) Release(_ context.Context) syscall.Errno {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			h.closeErr = h.close(ctx)
+			if h.closeErr != 0 {
+				log.Printf("otelfs: closing context: %v", h.closeErr)
+			}
 		}
 	})
 	return h.closeErr
@@ -245,17 +253,12 @@ func (h *bufferHandle) Write(_ context.Context, data []byte, off int64) (uint32,
 	if h.closed || !h.writable {
 		return 0, syscall.EBADF
 	}
-	if off < 0 || uint64(off) > uint64(math.MaxInt) {
+	if off < 0 {
 		return 0, syscall.EINVAL
 	}
-	end := int(off) + len(data)
-	if end < int(off) {
-		return 0, syscall.EFBIG
+	if err := h.replace(string(data)); err != nil {
+		return 0, toErrno(err)
 	}
-	if end > len(h.data) {
-		h.data = append(h.data, make([]byte, end-len(h.data))...)
-	}
-	copy(h.data[int(off):], data)
 	return uint32(len(data)), 0
 }
 
@@ -266,10 +269,7 @@ func (h *bufferHandle) Release(_ context.Context) syscall.Errno {
 		return 0
 	}
 	h.closed = true
-	if !h.writable || h.replace == nil {
-		return 0
-	}
-	return toErrno(h.replace(string(h.data)))
+	return 0
 }
 
 func readData(data, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
