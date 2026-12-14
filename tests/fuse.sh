@@ -86,10 +86,10 @@ with open(sys.argv[1], encoding="utf-8") as file:
     output = file.read()
 span = json.loads(output)
 assert span["Name"] == "integration test", span
-attributes = {item["Key"]: item["Value"]["Value"] for item in span["Attributes"]}
+attributes = {key: value for item in span["Attributes"] for key, value in item.items()}
 assert attributes["alpha"] == "shared", attributes
 assert attributes["zeta"] == "parent", attributes
-resource = {item["Key"]: item["Value"]["Value"] for item in span["Resource"]}
+resource = span["Resource"]
 assert resource["service.name"] == "worker-a", resource
 PY
 
