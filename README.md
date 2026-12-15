@@ -52,6 +52,10 @@ exec {ctxfd}<&-
 
 `tracectl` accepts one command per write. Set `name` and `traceparent` before
 `start`; attributes already in `attr` are included at span start. `name` and
-attributes may also be updated while the span is running. `tracectl` reports
-the name and current trace context when present. A span can be started and stopped once; closing a context
+attributes may also be updated while the span is running. Write `status` followed
+by an error message (for example, `status connection failed`) before or during
+the span to set its status to Error. The message must not be empty; writing a new
+message replaces the previous one. Status is not inherited by child contexts.
+`tracectl` reports the name, status message, and current trace context when present.
+A span can be started and stopped once; closing a context
 automatically stops a running span, but does not start a pending one.

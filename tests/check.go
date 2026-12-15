@@ -96,7 +96,10 @@ func checkClone(path string) (err error) {
 			return fmt.Errorf("read clone: %w", readErr)
 		}
 	}
-	if value := id.String(); !strings.HasPrefix(value, "ctx-") || !strings.HasSuffix(value, "\n") {
+	value := id.String()
+	number := strings.TrimSuffix(value, "\n")
+	if !strings.HasSuffix(value, "\n") || number == "" || number[0] == '0' ||
+		strings.Trim(number, "0123456789") != "" {
 		return fmt.Errorf("unexpected clone ID: %q", value)
 	}
 	if n, err := file.Read(buf); n != 0 || err != io.EOF {
