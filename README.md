@@ -23,6 +23,10 @@ attributes at creation. Attribute writes upsert keys; removing keys is not
 supported. Closing a context flushes completed spans, and the provider is shut
 down after its last context closes.
 
+The provider also reads resource attributes from `OTEL_RESOURCE_ATTRIBUTES` and
+the service name from `OTEL_SERVICE_NAME`. Attributes written to `mtpt/attr`
+take precedence over environment resource attributes.
+
 The `state` package does not import go-fuse. The FUSE adapter is Linux-oriented;
 Plan 9 requires a separate 9P adapter and cannot mount this FUSE implementation.
 
