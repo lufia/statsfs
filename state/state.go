@@ -10,6 +10,7 @@ import (
 
 	"github.com/lufia/try"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -47,6 +48,7 @@ type Context struct {
 	parent             context.Context
 	span               trace.Span
 	spanName           string
+	statusMessage      string
 	stopped            bool
 	closed             bool
 }
@@ -102,7 +104,7 @@ func (m *Manager) NewRoot() (*Context, error) {
 	}
 	m.mu.Lock()
 	m.nextID++
-	id := fmt.Sprintf("ctx-%d", m.nextID)
+	id := fmt.Sprint(m.nextID)
 	ps := &providerState{provider: provider, refs: 1}
 	root := &Context{
 		manager:            m,
@@ -166,7 +168,7 @@ func (c *Context) Clone() (*Context, error) {
 	m := c.manager
 	m.mu.Lock()
 	m.nextID++
-	id := fmt.Sprintf("ctx-%d", m.nextID)
+	id := fmt.Sprint(m.nextID)
 	c.provider.refs++
 	child := &Context{
 		manager:            m,
@@ -222,6 +224,9 @@ func (c *Context) TraceControl() string {
 	if c.spanName != "" {
 		lines = append(lines, "name "+c.spanName)
 	}
+	if c.statusMessage != "" {
+		lines = append(lines, "status "+c.statusMessage)
+	}
 	if c.span != nil {
 		var carrier propagation.MapCarrier = make(propagation.MapCarrier)
 		propagation.TraceContext{}.Inject(trace.ContextWithSpan(c.parent, c.span), carrier)
@@ -275,12 +280,23 @@ func (c *Context) WriteTraceControl(text string) error {
 			return err
 		}
 		c.parent = parent
+	case "status":
+		if !hasValue || value == "" || c.stopped {
+			return fmt.Errorf("%w: invalid status or stopped span", ErrInvalidInput)
+		}
+		c.statusMessage = value
+		if c.span != nil {
+			c.span.SetStatus(codes.Error, value)
+		}
 	case "start":
 		if hasValue || c.span != nil {
 			return fmt.Errorf("%w: invalid start or span already started", ErrInvalidInput)
 		}
 		_, c.span = c.provider.provider.Tracer("otelfs").Start(c.parent, c.spanName,
 			trace.WithAttributes(toOTelAttributes(c.attributes)...))
+		if c.statusMessage != "" {
+			c.span.SetStatus(codes.Error, c.statusMessage)
+		}
 	case "stop":
 		if hasValue || c.span == nil || c.stopped {
 			return fmt.Errorf("%w: invalid stop or span not running", ErrInvalidInput)

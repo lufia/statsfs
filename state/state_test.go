@@ -10,6 +10,7 @@ import (
 
 	"github.com/m-mizutani/gt"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -84,6 +85,64 @@ func TestRootSnapshotsResourceAndChildrenCopyAttributes(t *testing.T) {
 	gt.Value(t, providers[0].flushes).Equal(2)
 	gt.Value(t, providers[0].shutdown).Equal(true)
 	gt.NoError(t, secondRoot.Close(context.Background())).Required()
+}
+
+func TestContextIDsAreNumeric(t *testing.T) {
+	manager := NewManager(func(attrs map[string]string) (Provider, error) {
+		return newTestProvider(attrs), nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	child, err := root.Clone()
+	gt.NoError(t, err).Required()
+
+	gt.String(t, root.ID()).Equal("1")
+	gt.String(t, child.ID()).Equal("2")
+
+	gt.NoError(t, child.Close(context.Background())).Required()
+	gt.NoError(t, root.Close(context.Background())).Required()
+}
+
+func TestErrorStatus(t *testing.T) {
+	var provider *testProvider
+	manager := NewManager(func(attrs map[string]string) (Provider, error) {
+		provider = newTestProvider(attrs)
+		return provider, nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	gt.Error(t, root.WriteTraceControl("status\n")).Is(ErrInvalidInput)
+	gt.Error(t, root.WriteTraceControl("status \n")).Is(ErrInvalidInput)
+	gt.NoError(t, root.WriteTraceControl("status initial failure\n")).Required()
+	gt.String(t, root.TraceControl()).Equal("status initial failure\n")
+	child, err := root.Clone()
+	gt.NoError(t, err).Required()
+	gt.String(t, child.TraceControl()).Equal("")
+	success, err := root.Clone()
+	gt.NoError(t, err).Required()
+	gt.NoError(t, root.WriteTraceControl("start\n")).Required()
+	gt.NoError(t, child.WriteTraceControl("start\n")).Required()
+	gt.NoError(t, success.WriteTraceControl("start\n")).Required()
+	gt.NoError(t, child.WriteTraceControl("status connection failed\n")).Required()
+	gt.NoError(t, child.WriteTraceControl("status connection timed out\n")).Required()
+	gt.String(t, child.TraceControl()).Contains("status connection timed out\n")
+	gt.NoError(t, child.WriteTraceControl("stop\n")).Required()
+	gt.Error(t, child.WriteTraceControl("status too late\n")).Is(ErrInvalidInput)
+	gt.NoError(t, success.WriteTraceControl("stop\n")).Required()
+	gt.NoError(t, root.WriteTraceControl("stop\n")).Required()
+	spans := provider.exporter.GetSpans()
+	gt.Array(t, spans).Length(3)
+	if len(spans) == 3 {
+		gt.Value(t, spans[0].Status.Code).Equal(codes.Error)
+		gt.String(t, spans[0].Status.Description).Equal("connection timed out")
+		gt.Array(t, spans[0].Events).Length(0)
+		gt.Value(t, spans[1].Status.Code).Equal(codes.Unset)
+		gt.Value(t, spans[2].Status.Code).Equal(codes.Error)
+		gt.String(t, spans[2].Status.Description).Equal("initial failure")
+	}
+	gt.NoError(t, child.Close(context.Background())).Required()
+	gt.NoError(t, success.Close(context.Background())).Required()
+	gt.NoError(t, root.Close(context.Background())).Required()
 }
 
 func TestTraceparentAndSpanName(t *testing.T) {
