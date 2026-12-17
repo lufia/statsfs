@@ -15,7 +15,7 @@ func run() error {
 	mountpoint := flag.String("m", "", "mount point")
 	flag.Parse()
 	if *mountpoint == "" {
-		return fmt.Errorf("usage: otelfs -m MOUNTPOINT")
+		return fmt.Errorf("usage: statsfs -m MOUNTPOINT")
 	}
 
 	manager := state.NewManager(telemetry.NewProvider)

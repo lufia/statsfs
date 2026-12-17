@@ -15,9 +15,9 @@ cleanup() {
         wait "$pid" 2>/dev/null || true
     fi
     if (( status != 0 )); then
-        echo '--- otelfs stderr ---' >&2
+        echo '--- statsfs stderr ---' >&2
         cat "$dir/stderr" >&2
-        echo '--- otelfs stdout ---' >&2
+        echo '--- statsfs stdout ---' >&2
         cat "$dir/stdout" >&2
     fi
     rm -rf -- "$dir"
@@ -34,7 +34,7 @@ wait_until() {
     for _ in {1..100}; do
         if "$@"; then return 0; fi
         if ! kill -0 "$pid" 2>/dev/null; then
-            fail 'otelfs exited unexpectedly'
+            fail 'statsfs exited unexpectedly'
         fi
         sleep 0.1
     done
@@ -42,8 +42,8 @@ wait_until() {
 }
 
 mkdir "$dir/mnt"
-go build -o "$dir/otelfs" ./cmd/otelfs
-OTEL_TRACES_EXPORTER=console "$dir/otelfs" -m "$dir/mnt" >"$dir/stdout" 2>"$dir/stderr" &
+go build -o "$dir/statsfs" .
+OTEL_TRACES_EXPORTER=console "$dir/statsfs" -m "$dir/mnt" >"$dir/stdout" 2>"$dir/stderr" &
 pid=$!
 wait_until mountpoint -q "$dir/mnt"
 mnt=$dir/mnt
