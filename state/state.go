@@ -220,7 +220,13 @@ func (c *Context) TraceControl() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	var lines []string
+	spanState := "ready"
+	if c.stopped {
+		spanState = "stopped"
+	} else if c.span != nil {
+		spanState = "running"
+	}
+	lines := []string{"state " + spanState}
 	if c.spanName != "" {
 		lines = append(lines, "name "+c.spanName)
 	}
@@ -241,9 +247,6 @@ func (c *Context) TraceControl() string {
 		}
 	}
 	sort.Strings(lines)
-	if len(lines) == 0 {
-		return ""
-	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
