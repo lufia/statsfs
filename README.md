@@ -56,6 +56,8 @@ attributes may also be updated while the span is running. Write `status` followe
 by an error message (for example, `status connection failed`) before or during
 the span to set its status to Error. The message must not be empty; writing a new
 message replaces the previous one. Status is not inherited by child contexts.
-`tracectl` reports the name, status message, and current trace context when present.
-A span can be started and stopped once; closing a context
-automatically stops a running span, but does not start a pending one.
+`tracectl` reports a read-only `state`: `ready` before start, `running` after
+start, and `stopped` after stop. It also reports the name, status message, and
+current trace context when present. A span can be started and stopped once;
+closing a context automatically stops a running span, but does not start a
+ready one.

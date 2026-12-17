@@ -114,10 +114,10 @@ func TestErrorStatus(t *testing.T) {
 	gt.Error(t, root.WriteTraceControl("status\n")).Is(ErrInvalidInput)
 	gt.Error(t, root.WriteTraceControl("status \n")).Is(ErrInvalidInput)
 	gt.NoError(t, root.WriteTraceControl("status initial failure\n")).Required()
-	gt.String(t, root.TraceControl()).Equal("status initial failure\n")
+	gt.String(t, root.TraceControl()).Equal("state ready\nstatus initial failure\n")
 	child, err := root.Clone()
 	gt.NoError(t, err).Required()
-	gt.String(t, child.TraceControl()).Equal("")
+	gt.String(t, child.TraceControl()).Equal("state ready\n")
 	success, err := root.Clone()
 	gt.NoError(t, err).Required()
 	gt.NoError(t, root.WriteTraceControl("start\n")).Required()
@@ -159,13 +159,13 @@ func TestTraceparentAndSpanName(t *testing.T) {
 	gt.NoError(t, root.WriteTraceControl("name parent\n")).Required()
 	gt.NoError(t, root.AppendAttributes("component parent\n")).Required()
 	gt.NoError(t, root.WriteTraceControl("start\n")).Required()
-	gt.String(t, root.TraceControl()).Equal("name parent\ntraceparent 00-" +
+	gt.String(t, root.TraceControl()).Equal("name parent\nstate running\ntraceparent 00-" +
 		root.span.SpanContext().TraceID().String() + "-" + root.span.SpanContext().SpanID().String() + "-01\n")
 	gt.Error(t, root.WriteTraceControl("start\n")).Is(ErrInvalidInput)
 	gt.Error(t, root.WriteTraceControl("traceparent "+incoming+"\n")).Is(ErrInvalidInput)
 	child, err := root.Clone()
 	gt.NoError(t, err).Required()
-	gt.String(t, child.TraceControl()).Equal("traceparent 00-" +
+	gt.String(t, child.TraceControl()).Equal("state ready\ntraceparent 00-" +
 		root.span.SpanContext().TraceID().String() + "-" + root.span.SpanContext().SpanID().String() + "-01\n")
 	gt.Error(t, child.WriteTraceControl("stop\n")).Is(ErrInvalidInput)
 	gt.NoError(t, child.WriteTraceControl("name fetch data\n")).Required()
@@ -175,7 +175,7 @@ func TestTraceparentAndSpanName(t *testing.T) {
 	parentSpan := root.span.SpanContext()
 	beforeStop := child.TraceControl()
 	gt.NoError(t, child.WriteTraceControl("stop\n")).Required()
-	gt.String(t, child.TraceControl()).Equal(beforeStop)
+	gt.String(t, child.TraceControl()).Equal(strings.Replace(beforeStop, "state running\n", "state stopped\n", 1))
 	gt.Error(t, child.WriteTraceControl("stop\n")).Is(ErrInvalidInput)
 	gt.Error(t, child.WriteTraceControl("start\n")).Is(ErrInvalidInput)
 	gt.NoError(t, child.Close(context.Background())).Required()
@@ -189,6 +189,26 @@ func TestTraceparentAndSpanName(t *testing.T) {
 	}
 	gt.NoError(t, root.WriteTraceControl("stop\n")).Required()
 	gt.Array(t, provider.exporter.GetSpans()).Length(2)
+	gt.NoError(t, root.Close(context.Background())).Required()
+}
+
+func TestTraceControlState(t *testing.T) {
+	manager := NewManager(func(attrs map[string]string) (Provider, error) {
+		return newTestProvider(attrs), nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	gt.String(t, root.TraceControl()).Equal("state ready\n")
+	gt.Error(t, root.WriteTraceControl("state running\n")).Is(ErrInvalidInput)
+	gt.Error(t, root.WriteTraceControl("stop\n")).Is(ErrInvalidInput)
+	gt.String(t, root.TraceControl()).Equal("state ready\n")
+
+	gt.NoError(t, root.WriteTraceControl("start\n")).Required()
+	gt.String(t, root.TraceControl()).Contains("state running\n")
+	gt.NoError(t, root.WriteTraceControl("stop\n")).Required()
+	gt.String(t, root.TraceControl()).Contains("state stopped\n")
+	gt.Error(t, root.WriteTraceControl("start\n")).Is(ErrInvalidInput)
+	gt.String(t, root.TraceControl()).Contains("state stopped\n")
 	gt.NoError(t, root.Close(context.Background())).Required()
 }
 
