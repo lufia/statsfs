@@ -96,8 +96,8 @@ func TestContextIDsAreNumeric(t *testing.T) {
 	child, err := root.Clone()
 	gt.NoError(t, err).Required()
 
-	gt.String(t, root.ID()).Equal("1")
-	gt.String(t, child.ID()).Equal("2")
+	gt.String(t, root.ID()).Equal("0")
+	gt.String(t, child.ID()).Equal("1")
 
 	gt.NoError(t, child.Close(context.Background())).Required()
 	gt.NoError(t, root.Close(context.Background())).Required()
