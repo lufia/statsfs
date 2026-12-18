@@ -1,0 +1,14 @@
+name: Unmount statsfs
+description: This action unmouts statsfs.
+
+runs:
+  using: composite
+  steps:
+  - name: Unmount statsfs
+    run: |
+      echo stop >"$RUNNER_TEMP/statsfs"
+      while [[ -p $RUNNER_TEMP/statsfs ]]
+      do
+        sleep 0.1
+      done
+    shell: bash

@@ -1,0 +1,31 @@
+name: Initialize statsfs
+description: This action waits serving statsfs.
+inputs:
+  context:
+    description: The context number of the root context.
+    required: false
+    default: 0
+    type: number
+outputs:
+  mountpoint:
+    description: The mountpoint directory.
+    value: ${{ steps.init.outputs.mountpoint }}
+  context:
+    description: The context number.
+    value: ${{ steps.init.outputs.context }}
+
+runs:
+  using: composite
+  steps:
+  - name: Initialize the root context
+    id: init
+    run: |
+      while ! grep -qs 'state running' "/mnt/stats/$CONTEXT/tracectl"
+      do
+        sleep 0.1
+      done
+      echo "mountpoint=/mnt/stats" >>"$GITHUB_OUTPUT"
+      echo "context=$CONTEXT" >>"$GITHUB_OUTPUT"
+    shell: bash
+    env:
+      CONTEXT: ${{ inputs.context }}
