@@ -103,8 +103,8 @@ func (m *Manager) NewRoot() (*Context, error) {
 		return nil, errors.New("provider factory returned nil")
 	}
 	m.mu.Lock()
-	m.nextID++
 	id := fmt.Sprint(m.nextID)
+	m.nextID++
 	ps := &providerState{provider: provider, refs: 1}
 	root := &Context{
 		manager:            m,
@@ -167,8 +167,8 @@ func (c *Context) Clone() (*Context, error) {
 
 	m := c.manager
 	m.mu.Lock()
-	m.nextID++
 	id := fmt.Sprint(m.nextID)
+	m.nextID++
 	c.provider.refs++
 	child := &Context{
 		manager:            m,
