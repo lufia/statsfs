@@ -1,0 +1,56 @@
+name: Mount statsfs
+description: This action installs statsfs and mounts it.
+inputs:
+  version:
+    description: The version of statsfs or latest
+    required: false
+    default: latest
+  resources:
+    description: Stringfied JSON object listing resource attributes.
+    required: false
+    default: '{}'
+  name:
+    description: The name of the root span.
+    required: true
+  attributes:
+    description: Stringfied JSON object listing attributes of the root span.
+    required: false
+    default: '{}'
+
+runs:
+  using: composite
+  steps:
+  - name: Mount statsfs
+    id: statsfs
+    run: |
+      export GOPATH="$HOME/go"
+      export PATH="$PATH:$GOPATH/bin"
+
+      go install "github.com/lufia/statsfs@$VERSION"
+      sudo mkdir -p /mnt/stats
+      sudo chown "$USER:$USER" /mnt/stats
+      statsfs -m /mnt/stats &
+
+      while ! [[ -f /mnt/stats/clone ]]
+      do
+        sleep 0.1
+      done
+      jq -r 'to_entries | map("\(.key) \(.value)") | .[]' <<<"$RESOURCE_ATTRS" >/mnt/stats/attr
+      exec {rootfd}</mnt/stats/clone
+      read -r ctx <&$rootfd
+
+      echo "name $NAME" >/mnt/stats/$ctx/tracectl
+      jq -r 'to_entries | map("\(.key) \(.value)") | .[]' <<<"$ROOT_ATTRS" >/mnt/stats/$ctx/attr
+      mkfifo "$RUNNER_TEMP/statsfs"
+      echo start >/mnt/stats/$ctx/tracectl
+      read -r msg <"$RUNNER_TEMP/statsfs"
+      exec {rootfd}<&-
+      fusermount -u /mnt/stats
+      wait
+      rm "$RUNNER_TEMP/statsfs"
+    shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      RESOURCE_ATTRS: ${{ inputs.resources }}
+      NAME: ${{ inputs.name }}
+      ROOT_ATTRS: ${{ inputs.attributes }}
