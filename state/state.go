@@ -11,6 +11,7 @@ import (
 	"github.com/lufia/try"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -22,6 +23,7 @@ var (
 
 type Provider interface {
 	Tracer(name string, options ...trace.TracerOption) trace.Tracer
+	Logger(name string, options ...log.LoggerOption) log.Logger
 	ForceFlush(context.Context) error
 	Shutdown(context.Context) error
 }
@@ -55,6 +57,7 @@ type Context struct {
 
 type providerState struct {
 	provider Provider
+	logger   log.Logger
 	refs     int
 }
 
@@ -105,7 +108,11 @@ func (m *Manager) NewRoot() (*Context, error) {
 	m.mu.Lock()
 	id := fmt.Sprint(m.nextID)
 	m.nextID++
-	ps := &providerState{provider: provider, refs: 1}
+	ps := &providerState{
+		provider: provider,
+		logger:   provider.Logger("github.com/lufia/statsfs"),
+		refs:     1,
+	}
 	root := &Context{
 		manager:            m,
 		id:                 id,
@@ -149,6 +156,27 @@ func (c *Context) AppendAttributes(text string) error {
 		c.attributes[key] = value
 	}
 	c.applyAttributesLocked()
+	return nil
+}
+
+func (c *Context) WriteLog(message string, severity log.Severity) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return ErrClosed
+	}
+	if message == "" {
+		return nil
+	}
+
+	ctx := c.parent
+	if c.span != nil {
+		ctx = trace.ContextWithSpan(ctx, c.span)
+	}
+	var record log.Record
+	record.SetBody(attribute.StringValue(message))
+	record.SetSeverity(severity)
+	c.provider.logger.Emit(ctx, record)
 	return nil
 }
 

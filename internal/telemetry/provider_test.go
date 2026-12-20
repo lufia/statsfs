@@ -6,6 +6,7 @@ import (
 
 	"github.com/m-mizutani/gt"
 	"go.opentelemetry.io/otel/attribute"
+	otelLog "go.opentelemetry.io/otel/log"
 )
 
 func TestResourceFromEnv(t *testing.T) {
@@ -43,4 +44,19 @@ func TestResourceWithPartiallyInvalidEnvironment(t *testing.T) {
 
 	attrs := otelResource.Attributes()
 	gt.Array(t, attrs).Has(attribute.String("region", "us-east"))
+}
+
+func TestProviderCreatesTraceAndLogProviders(t *testing.T) {
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+	t.Setenv("OTEL_LOGS_EXPORTER", "none")
+
+	provider, err := NewProvider(nil)
+	gt.NoError(t, err).Required()
+	logger := provider.Logger("statsfs-test")
+	var record otelLog.Record
+	record.SetBody(attribute.StringValue("message"))
+	record.SetSeverity(otelLog.SeverityInfo1)
+	logger.Emit(context.Background(), record)
+	gt.NoError(t, provider.ForceFlush(context.Background())).Required()
+	gt.NoError(t, provider.Shutdown(context.Background())).Required()
 }
