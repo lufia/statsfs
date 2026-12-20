@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -13,7 +14,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	otelLog "go.opentelemetry.io/otel/log"
+	"go.opentelemetry.io/otel/metric"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -22,12 +26,14 @@ import (
 
 type testProvider struct {
 	*sdktrace.TracerProvider
-	logs        *sdklog.LoggerProvider
-	exporter    *tracetest.InMemoryExporter
-	logExporter *testLogExporter
-	mu          sync.Mutex
-	flushes     int
-	shutdown    bool
+	logs         *sdklog.LoggerProvider
+	exporter     *tracetest.InMemoryExporter
+	logExporter  *testLogExporter
+	metrics      *sdkmetric.MeterProvider
+	metricReader *sdkmetric.ManualReader
+	mu           sync.Mutex
+	flushes      int
+	shutdown     bool
 }
 
 type testLogExporter struct {
@@ -68,12 +74,19 @@ func newTestProvider(attrs map[string]string) *testProvider {
 		sdklog.WithResource(resource.NewSchemaless(resourceAttrs...)),
 		sdklog.WithProcessor(sdklog.NewSimpleProcessor(logExporter)),
 	)
+	reader := sdkmetric.NewManualReader()
 	return &testProvider{
 		TracerProvider: provider,
 		logs:           logProvider,
 		exporter:       exporter,
 		logExporter:    logExporter,
+		metricReader:   reader,
+		metrics:        sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader), sdkmetric.WithResource(resource.NewSchemaless(resourceAttrs...))),
 	}
+}
+
+func (p *testProvider) Meter(name string, options ...metric.MeterOption) metric.Meter {
+	return p.metrics.Meter(name, options...)
 }
 
 func (p *testProvider) Logger(name string, options ...otelLog.LoggerOption) otelLog.Logger {
@@ -84,14 +97,14 @@ func (p *testProvider) ForceFlush(ctx context.Context) error {
 	p.mu.Lock()
 	p.flushes++
 	p.mu.Unlock()
-	return errors.Join(p.TracerProvider.ForceFlush(ctx), p.logs.ForceFlush(ctx))
+	return errors.Join(p.TracerProvider.ForceFlush(ctx), p.logs.ForceFlush(ctx), p.metrics.ForceFlush(ctx))
 }
 
 func (p *testProvider) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
 	p.shutdown = true
 	p.mu.Unlock()
-	return errors.Join(p.TracerProvider.Shutdown(ctx), p.logs.Shutdown(ctx))
+	return errors.Join(p.TracerProvider.Shutdown(ctx), p.logs.Shutdown(ctx), p.metrics.Shutdown(ctx))
 }
 
 func TestRootSnapshotsResourceAndChildrenCopyAttributes(t *testing.T) {
@@ -143,6 +156,79 @@ func TestContextIDsAreNumeric(t *testing.T) {
 
 	gt.NoError(t, child.Close(context.Background())).Required()
 	gt.NoError(t, root.Close(context.Background())).Required()
+}
+
+func TestMetricsRegistrationAndRecording(t *testing.T) {
+	provider := newTestProvider(nil)
+	manager := NewManager(func(map[string]string) (Provider, error) { return provider, nil })
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	child, err := root.Clone()
+	gt.NoError(t, err).Required()
+	gt.String(t, root.Metrics()).Equal("")
+	gt.String(t, child.Metrics()).Equal("")
+	gt.Error(t, child.RegisterMetric("metric denied gauge")).Is(ErrInvalidInput)
+	for _, command := range []string{
+		"metric ic:int counter", "metric ig:int gauge", "metric ih:int histogram",
+		"metric fc counter", "metric fg:float gauge", "metric fh:float histogram",
+	} {
+		gt.NoError(t, root.RegisterMetric(command)).Required()
+	}
+	gt.NoError(t, root.RegisterMetric("metric fc:float counter")).Required()
+	const listing = "fc:float counter\nfg:float gauge\nfh:float histogram\nic:int counter\nig:int gauge\nih:int histogram\n"
+	gt.String(t, root.Metrics()).Equal(listing)
+	gt.String(t, child.Metrics()).Equal(listing)
+	for _, command := range []string{
+		"metric fc gauge", "metric fc:int counter", "metric bad:float:float gauge",
+		"metric 123 gauge", "metric ok:double gauge", "metric ok sum", "metric a gauge\nmetric b gauge",
+	} {
+		gt.Error(t, root.RegisterMetric(command)).Is(ErrInvalidInput)
+	}
+	gt.NoError(t, child.AppendAttributes("component worker\n")).Required()
+	for _, value := range []string{"ic 3", "ig -4", "ih 5", "fc 1.5", "fg -2.5", "fh 3.5"} {
+		gt.NoError(t, child.WriteMetric(value)).Required()
+	}
+	for _, value := range []string{"missing 1", "ic 1.5", "ic -1", "fc -1", "ih -1", "fh -1", "fg NaN", "fg +Inf", "fg 1\nfg 2"} {
+		gt.Error(t, child.WriteMetric(value)).Is(ErrInvalidInput)
+	}
+	var data metricdata.ResourceMetrics
+	gt.NoError(t, provider.metricReader.Collect(context.Background(), &data)).Required()
+	if len(data.ScopeMetrics) != 1 {
+		t.Fatalf("got %d metric scopes", len(data.ScopeMetrics))
+	}
+	gt.String(t, data.ScopeMetrics[0].Scope.Name).Equal("github.com/lufia/statsfs")
+	metrics := make(map[string]metricdata.Aggregation)
+	for _, item := range data.ScopeMetrics[0].Metrics {
+		metrics[item.Name] = item.Data
+	}
+	if len(metrics) != 6 {
+		t.Fatalf("got %d metrics, want 6", len(metrics))
+	}
+	counter, ok := metrics["ic"].(metricdata.Sum[int64])
+	if !ok || len(counter.DataPoints) != 1 || counter.DataPoints[0].Value != 3 {
+		t.Fatalf("unexpected int counter: %#v", metrics["ic"])
+	}
+	if value, ok := counter.DataPoints[0].Attributes.Value("component"); !ok || value.AsString() != "worker" {
+		t.Fatalf("missing context attribute: %v", counter.DataPoints[0].Attributes)
+	}
+	if gauge, ok := metrics["fg"].(metricdata.Gauge[float64]); !ok || len(gauge.DataPoints) != 1 || gauge.DataPoints[0].Value != -2.5 {
+		t.Fatalf("unexpected float gauge: %#v", metrics["fg"])
+	}
+	if gauge, ok := metrics["ig"].(metricdata.Gauge[int64]); !ok || len(gauge.DataPoints) != 1 || gauge.DataPoints[0].Value != -4 {
+		t.Fatalf("unexpected int gauge: %#v", metrics["ig"])
+	}
+	if counter, ok := metrics["fc"].(metricdata.Sum[float64]); !ok || len(counter.DataPoints) != 1 || counter.DataPoints[0].Value != 1.5 {
+		t.Fatalf("unexpected float counter: %#v", metrics["fc"])
+	}
+	if histogram, ok := metrics["ih"].(metricdata.Histogram[int64]); !ok || len(histogram.DataPoints) != 1 || histogram.DataPoints[0].Sum != 5 {
+		t.Fatalf("unexpected int histogram: %#v", metrics["ih"])
+	}
+	if histogram, ok := metrics["fh"].(metricdata.Histogram[float64]); !ok || len(histogram.DataPoints) != 1 || histogram.DataPoints[0].Sum != 3.5 {
+		t.Fatalf("unexpected float histogram: %#v", metrics["fh"])
+	}
+	gt.NoError(t, root.Close(context.Background())).Required()
+	gt.NoError(t, child.WriteMetric("ic 1")).Required()
+	gt.NoError(t, child.Close(context.Background())).Required()
 }
 
 func TestErrorStatus(t *testing.T) {
@@ -211,8 +297,57 @@ func TestWriteLogBodySeverityAndTraceContext(t *testing.T) {
 		}
 	}
 
+	gt.NoError(t, root.WriteTraceControl("stop\n")).Required()
+	spans := provider.exporter.GetSpans()
+	gt.Array(t, spans).Length(1)
+	if len(spans) == 1 && len(records) == 2 {
+		gt.String(t, spans[0].InstrumentationScope.Name).Equal("github.com/lufia/statsfs")
+		gt.String(t, records[0].InstrumentationScope().Name).Equal(spans[0].InstrumentationScope.Name)
+		gt.String(t, records[1].InstrumentationScope().Name).Equal(spans[0].InstrumentationScope.Name)
+	}
 	gt.NoError(t, root.Close(context.Background())).Required()
 	gt.Error(t, root.WriteLog("after close", otelLog.SeverityInfo1)).Is(ErrClosed)
+}
+
+func TestLogAttributesFollowContextSnapshot(t *testing.T) {
+	provider := newTestProvider(nil)
+	manager := NewManager(func(map[string]string) (Provider, error) {
+		return provider, nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	gt.NoError(t, root.AppendAttributes("component original\n")).Required()
+
+	child, err := root.Clone()
+	gt.NoError(t, err).Required()
+	gt.NoError(t, child.AppendAttributes("child yes\n")).Required()
+	gt.NoError(t, root.AppendAttributes("component updated\n")).Required()
+	gt.NoError(t, root.WriteLog("root", otelLog.SeverityInfo1)).Required()
+	gt.NoError(t, child.WriteLog("child", otelLog.SeverityError1)).Required()
+	gt.NoError(t, child.AppendAttributes("component child-updated\n")).Required()
+	gt.NoError(t, child.WriteLog("child again", otelLog.SeverityInfo1)).Required()
+
+	records := provider.logExporter.Records()
+	gt.Array(t, records).Length(3)
+	if len(records) == 3 {
+		want := []map[string]string{
+			{"component": "updated"},
+			{"component": "original", "child": "yes"},
+			{"component": "child-updated", "child": "yes"},
+		}
+		for i := range records {
+			got := make(map[string]string)
+			records[i].WalkAttributes(func(kv attribute.KeyValue) bool {
+				got[string(kv.Key)] = kv.Value.AsString()
+				return true
+			})
+			if !maps.Equal(got, want[i]) {
+				t.Errorf("log %d attributes = %v, want %v", i, got, want[i])
+			}
+		}
+	}
+	gt.NoError(t, child.Close(context.Background())).Required()
+	gt.NoError(t, root.Close(context.Background())).Required()
 }
 
 func TestTraceparentAndSpanName(t *testing.T) {
