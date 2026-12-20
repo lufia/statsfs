@@ -70,9 +70,33 @@ Each context directory contains write-only `log` and `errorlog` files. Every
 write emits one OpenTelemetry log record whose body is exactly the written
 text, including any newline. `log` uses `SeverityInfo1`; `errorlog` uses
 `SeverityError1`. Records are associated with the context's current trace
-context when one is available.
+context when one is available, and include its `attr` attributes at the time
+of each write.
 
 ```bash
 echo 'request accepted' >"mtpt/$ctx/log"
 echo 'upstream unavailable' >"mtpt/$ctx/errorlog"
 ```
+
+## Metrics
+
+Open the root `clone` read-write to register metrics for that root context and
+its descendants. Registration is not allowed on a child context's `clone`.
+
+```bash
+exec {fd}<>mtpt/clone
+echo 'metric sample.dice:int gauge' >&"$fd"
+read -r ctx <&"$fd"
+echo 'sample.dice 3' >"mtpt/$ctx/metric"
+exec {fd}>&-
+```
+
+Registration uses `metric <name>[:<type>] <kind>`. Types are `int` (int64) and
+`float` (float64, the default); kinds are `counter`, `gauge`, and `histogram`.
+Each write to a context's `metric` file records `<name> <value>` using its
+current attributes and trace context. Counter increments and histogram values
+must be non-negative. Reading `metric` lists the registered definitions, one
+`<name>:<type> <kind>` per line.
+Definitions are shared within a root context's provider; re-registering the same
+definition is allowed, but changing its kind or type is an error. Configure the
+exporter using `OTEL_METRICS_EXPORTER`.

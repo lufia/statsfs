@@ -49,6 +49,7 @@ func TestResourceWithPartiallyInvalidEnvironment(t *testing.T) {
 func TestProviderCreatesTraceAndLogProviders(t *testing.T) {
 	t.Setenv("OTEL_TRACES_EXPORTER", "none")
 	t.Setenv("OTEL_LOGS_EXPORTER", "none")
+	t.Setenv("OTEL_METRICS_EXPORTER", "none")
 
 	provider, err := NewProvider(nil)
 	gt.NoError(t, err).Required()

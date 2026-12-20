@@ -9,6 +9,7 @@ import (
 	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/m-mizutani/gt"
 
+	"github.com/lufia/statsfs/internal/telemetry"
 	"github.com/lufia/statsfs/state"
 )
 
@@ -75,7 +76,50 @@ func TestLogNodeIsWriteOnlyAndPreservesMessage(t *testing.T) {
 	gt.Value(t, errno).Equal(syscall.EBADF)
 }
 
+func TestCloneHandleMetricRegistration(t *testing.T) {
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+	t.Setenv("OTEL_LOGS_EXPORTER", "none")
+	t.Setenv("OTEL_METRICS_EXPORTER", "none")
+	manager := state.NewManager(telemetry.NewProvider)
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	child, err := root.Clone()
+	gt.NoError(t, err).Required()
+
+	handle := &idHandle{current: root, data: []byte(root.ID() + "\n"), writable: true}
+	data := []byte("metric sample:int gauge\n")
+	written, errno := handle.Write(context.Background(), data, 0)
+	gt.Value(t, errno).Equal(syscall.Errno(0))
+	gt.Number(t, written).Equal(uint32(len(data)))
+	result, errno := handle.Read(context.Background(), make([]byte, 16), 0)
+	gt.Value(t, errno).Equal(syscall.Errno(0))
+	buf, status := result.Bytes(nil)
+	gt.Value(t, status).Equal(fuse.OK)
+	gt.String(t, string(buf)).Equal(root.ID() + "\n")
+	gt.NoError(t, child.WriteMetric("sample 3")).Required()
+
+	metricNode := newContentNode(child.Metrics, child.WriteMetric)
+	metricHandle, _, errno := metricNode.Open(context.Background(), syscall.O_RDWR)
+	gt.Value(t, errno).Equal(syscall.Errno(0))
+	metricFile := metricHandle.(*bufferHandle)
+	listing, errno := metricFile.Read(context.Background(), make([]byte, 64), 0)
+	gt.Value(t, errno).Equal(syscall.Errno(0))
+	listingBytes, status := listing.Bytes(nil)
+	gt.Value(t, status).Equal(fuse.OK)
+	gt.String(t, string(listingBytes)).Equal("sample:int gauge\n")
+	_, errno = metricFile.Write(context.Background(), []byte("sample 4"), 0)
+	gt.Value(t, errno).Equal(syscall.Errno(0))
+	gt.Value(t, metricFile.Release(context.Background())).Equal(syscall.Errno(0))
+
+	childHandle := &idHandle{current: child}
+	_, errno = childHandle.Write(context.Background(), data, 0)
+	gt.Value(t, errno).Equal(syscall.EACCES)
+	gt.NoError(t, child.Close(context.Background())).Required()
+	gt.NoError(t, root.Close(context.Background())).Required()
+}
+
 var _ = (fs.FileReader)((*idHandle)(nil))
+var _ = (fs.FileWriter)((*idHandle)(nil))
 var _ = (fs.FileReleaser)((*idHandle)(nil))
 var _ = (fs.FileReader)((*bufferHandle)(nil))
 var _ = (fs.FileWriter)((*bufferHandle)(nil))

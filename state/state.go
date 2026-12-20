@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/log"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -21,9 +22,12 @@ var (
 	ErrClosed       = errors.New("context is closed")
 )
 
+const instrumentationScope = "github.com/lufia/statsfs"
+
 type Provider interface {
 	Tracer(name string, options ...trace.TracerOption) trace.Tracer
 	Logger(name string, options ...log.LoggerOption) log.Logger
+	Meter(name string, options ...metric.MeterOption) metric.Meter
 	ForceFlush(context.Context) error
 	Shutdown(context.Context) error
 }
@@ -53,12 +57,16 @@ type Context struct {
 	statusMessage      string
 	stopped            bool
 	closed             bool
+	root               bool
 }
 
 type providerState struct {
-	provider Provider
-	logger   log.Logger
-	refs     int
+	provider  Provider
+	logger    log.Logger
+	meter     metric.Meter
+	metricsMu sync.RWMutex
+	metrics   map[string]metricInstrument
+	refs      int
 }
 
 func NewManager(factory ProviderFactory) *Manager {
@@ -110,7 +118,9 @@ func (m *Manager) NewRoot() (*Context, error) {
 	m.nextID++
 	ps := &providerState{
 		provider: provider,
-		logger:   provider.Logger("github.com/lufia/statsfs"),
+		logger:   provider.Logger(instrumentationScope),
+		meter:    provider.Meter(instrumentationScope),
+		metrics:  make(map[string]metricInstrument),
 		refs:     1,
 	}
 	root := &Context{
@@ -120,6 +130,7 @@ func (m *Manager) NewRoot() (*Context, error) {
 		resourceAttributes: resourceAttributes,
 		attributes:         make(map[string]string),
 		parent:             context.Background(),
+		root:               true,
 	}
 	m.contexts[id] = root
 	m.mu.Unlock()
@@ -176,6 +187,7 @@ func (c *Context) WriteLog(message string, severity log.Severity) error {
 	var record log.Record
 	record.SetBody(attribute.StringValue(message))
 	record.SetSeverity(severity)
+	record.AddAttributes(toOTelAttributes(c.attributes)...)
 	c.provider.logger.Emit(ctx, record)
 	return nil
 }
@@ -323,7 +335,7 @@ func (c *Context) WriteTraceControl(text string) error {
 		if hasValue {
 			c.spanName = value
 		}
-		_, c.span = c.provider.provider.Tracer("otelfs").Start(c.parent, c.spanName,
+		_, c.span = c.provider.provider.Tracer(instrumentationScope).Start(c.parent, c.spanName,
 			trace.WithAttributes(toOTelAttributes(c.attributes)...))
 		if c.statusMessage != "" {
 			c.span.SetStatus(codes.Error, c.statusMessage)

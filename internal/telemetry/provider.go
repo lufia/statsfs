@@ -7,7 +7,9 @@ import (
 	"go.opentelemetry.io/contrib/exporters/autoexport"
 	"go.opentelemetry.io/otel/attribute"
 	otelLog "go.opentelemetry.io/otel/log"
+	"go.opentelemetry.io/otel/metric"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -28,6 +30,10 @@ func NewProvider(attributes map[string]string) (state.Provider, error) {
 	if err != nil {
 		return nil, errors.Join(err, spanExporter.Shutdown(context.Background()))
 	}
+	reader, err := autoexport.NewMetricReader(context.Background())
+	if err != nil {
+		return nil, errors.Join(err, spanExporter.Shutdown(context.Background()), logExporter.Shutdown(context.Background()))
+	}
 	return &provider{
 		traces: sdktrace.NewTracerProvider(
 			sdktrace.WithResource(otelResource),
@@ -37,12 +43,17 @@ func NewProvider(attributes map[string]string) (state.Provider, error) {
 			sdklog.WithResource(otelResource),
 			sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)),
 		),
+		metrics: sdkmetric.NewMeterProvider(
+			sdkmetric.WithResource(otelResource),
+			sdkmetric.WithReader(reader),
+		),
 	}, nil
 }
 
 type provider struct {
-	traces *sdktrace.TracerProvider
-	logs   *sdklog.LoggerProvider
+	traces  *sdktrace.TracerProvider
+	logs    *sdklog.LoggerProvider
+	metrics *sdkmetric.MeterProvider
 }
 
 func (p *provider) Tracer(name string, options ...trace.TracerOption) trace.Tracer {
@@ -53,12 +64,16 @@ func (p *provider) Logger(name string, options ...otelLog.LoggerOption) otelLog.
 	return p.logs.Logger(name, options...)
 }
 
+func (p *provider) Meter(name string, options ...metric.MeterOption) metric.Meter {
+	return p.metrics.Meter(name, options...)
+}
+
 func (p *provider) ForceFlush(ctx context.Context) error {
-	return errors.Join(p.traces.ForceFlush(ctx), p.logs.ForceFlush(ctx))
+	return errors.Join(p.traces.ForceFlush(ctx), p.logs.ForceFlush(ctx), p.metrics.ForceFlush(ctx))
 }
 
 func (p *provider) Shutdown(ctx context.Context) error {
-	return errors.Join(p.traces.Shutdown(ctx), p.logs.Shutdown(ctx))
+	return errors.Join(p.traces.Shutdown(ctx), p.logs.Shutdown(ctx), p.metrics.Shutdown(ctx))
 }
 
 func newResource(ctx context.Context, attributes map[string]string) (*resource.Resource, error) {

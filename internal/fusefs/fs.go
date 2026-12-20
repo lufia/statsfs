@@ -107,6 +107,10 @@ func (n *contextNode) OnAdd(ctx context.Context) {
 		func(message string) error { return n.current.WriteLog(message, otelLog.SeverityError1) },
 	), fs.StableAttr{Mode: syscall.S_IFREG})
 	n.AddChild("errorlog", errorLogNode, false)
+
+	metricNode := n.NewPersistentInode(ctx, newContentNode(n.current.Metrics, n.current.WriteMetric),
+		fs.StableAttr{Mode: syscall.S_IFREG})
+	n.AddChild("metric", metricNode, false)
 }
 
 func (n *contextNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -140,7 +144,8 @@ func (n *cloneNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 		}
 		return nil, 0, syscall.EIO
 	}
-	return &idHandle{root: n.root, current: current, data: []byte(current.ID() + "\n")},
+	return &idHandle{root: n.root, current: current, data: []byte(current.ID() + "\n"),
+			writable: flags&syscall.O_ACCMODE == syscall.O_RDWR && n.parent == nil},
 		fuse.FOPEN_DIRECT_IO | fuse.FOPEN_NONSEEKABLE, 0
 }
 
@@ -256,12 +261,13 @@ func (h *logHandle) Release(_ context.Context) syscall.Errno {
 }
 
 type idHandle struct {
-	mu      sync.Mutex
-	root    *Root
-	current *state.Context
-	data    []byte
-	pos     int
-	closed  bool
+	mu       sync.Mutex
+	root     *Root
+	current  *state.Context
+	data     []byte
+	pos      int
+	closed   bool
+	writable bool
 }
 
 func (h *idHandle) Read(_ context.Context, dest []byte, _ int64) (fuse.ReadResult, syscall.Errno) {
@@ -273,6 +279,21 @@ func (h *idHandle) Read(_ context.Context, dest []byte, _ int64) (fuse.ReadResul
 	n := copy(dest, h.data[h.pos:])
 	h.pos += n
 	return fuse.ReadResultData(dest[:n]), 0
+}
+
+func (h *idHandle) Write(_ context.Context, data []byte, _ int64) (uint32, syscall.Errno) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0, syscall.EBADF
+	}
+	if !h.writable {
+		return 0, syscall.EACCES
+	}
+	if err := h.current.RegisterMetric(string(data)); err != nil {
+		return 0, toErrno(err)
+	}
+	return uint32(len(data)), 0
 }
 
 func (h *idHandle) Release(_ context.Context) syscall.Errno {
