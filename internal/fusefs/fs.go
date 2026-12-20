@@ -95,7 +95,7 @@ func (n *contextNode) OnAdd(ctx context.Context) {
 		n.current.TraceControl,
 		n.current.WriteTraceControl,
 	), fs.StableAttr{Mode: syscall.S_IFREG})
-	n.AddChild("tracectl", traceCtl, false)
+	n.AddChild("trace", traceCtl, false)
 }
 
 func (n *contextNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {

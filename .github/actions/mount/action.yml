@@ -39,11 +39,15 @@ runs:
       exec {rootfd}</mnt/stats/clone
       read -r ctx <&$rootfd
 
-      echo "name $NAME" >/mnt/stats/$ctx/tracectl
       jq -r 'to_entries | map("\(.key) \(.value)") | .[]' <<<"$ROOT_ATTRS" >/mnt/stats/$ctx/attr
       mkfifo "$RUNNER_TEMP/statsfs"
-      echo start >/mnt/stats/$ctx/tracectl
+      echo "start $NAME" >/mnt/stats/$ctx/trace
+      echo ready >"$RUNNER_TEMP/statsfs"
       read -r msg <"$RUNNER_TEMP/statsfs"
+      if [[ $msg != stop ]]; then
+        echo "Unexpected statsfs message: $msg" >&2
+        exit 1
+      fi
       exec {rootfd}<&-
       fusermount -u /mnt/stats
       wait
