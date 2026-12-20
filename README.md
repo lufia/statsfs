@@ -13,15 +13,16 @@ release candidate, so the dependency is pinned to `v3.0.0-rc1`.
 ```sh
 go install github.com/lufia/statsfs
 mkdir -p mtpt
-OTEL_TRACES_EXPORTER=console OTEL_LOGS_EXPORTER=console statsfs -m mtpt
+OTEL_TRACES_EXPORTER=console OTEL_LOGS_EXPORTER=console OTEL_METRICS_EXPORTER=console statsfs -m mtpt
 ```
 
-The console exporters write SDK-formatted spans and logs to standard output.
-Each root context gets trace and log providers with a snapshot of the resource
-attributes from `mtpt/attr`; child contexts share those providers and copy their
-parent's attributes at creation. Attribute writes upsert keys; removing keys is
-not supported. Closing a context flushes completed spans and logs, and the
-providers are shut down after the last context closes.
+The console exporters write SDK-formatted spans, logs and metrics to standard
+output. Each root context gets trace, log and metric providers with a snapshot
+of the resource attributes from `mtpt/attr`; child contexts share those
+providers and copy their parent's attributes at creation. Attribute writes
+upsert keys; removing keys is not supported. Closing a context flushes
+completed spans and logs, and the providers are shut down after the last
+context closes.
 
 The provider also reads resource attributes from `OTEL_RESOURCE_ATTRIBUTES` and
 the service name from `OTEL_SERVICE_NAME`. Attributes written to `mtpt/attr`
