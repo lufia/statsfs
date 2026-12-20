@@ -20,10 +20,15 @@ runs:
   - name: Initialize the root context
     id: init
     run: |
-      while ! grep -qs 'state running' "/mnt/stats/$CONTEXT/tracectl"
+      while [[ ! -p "$RUNNER_TEMP/statsfs" ]]
       do
         sleep 0.1
       done
+      read -r msg <"$RUNNER_TEMP/statsfs"
+      if [[ $msg != ready ]]; then
+        echo "Unexpected statsfs message: $msg" >&2
+        exit 1
+      fi
       echo "mountpoint=/mnt/stats" >>"$GITHUB_OUTPUT"
       echo "context=$CONTEXT" >>"$GITHUB_OUTPUT"
     shell: bash

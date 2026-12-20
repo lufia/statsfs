@@ -39,29 +39,28 @@ resource and current trace context; it does not start a span.
 ```bash
 exec {ctxfd}<mtpt/clone
 read -r ctx <&"$ctxfd"
-echo "traceparent $incoming" >"mtpt/$ctx/tracectl"
+echo "traceparent $incoming" >"mtpt/$ctx/trace"
 echo 'component worker' >"mtpt/$ctx/attr"
-echo 'name fetch data' >"mtpt/$ctx/tracectl"
-echo 'start' >"mtpt/$ctx/tracectl"
+echo 'start fetch data' >"mtpt/$ctx/trace"
 
 exec {childfd}<"mtpt/$ctx/clone"
 read -r child <&"$childfd"
-echo 'name parse data' >"mtpt/$child/tracectl"
-echo 'start' >"mtpt/$child/tracectl"
-echo 'stop' >"mtpt/$child/tracectl"
+echo 'start parse data' >"mtpt/$child/trace"
+echo 'stop' >"mtpt/$child/trace"
 exec {childfd}<&-
-echo 'stop' >"mtpt/$ctx/tracectl"
+echo 'stop' >"mtpt/$ctx/trace"
 exec {ctxfd}<&-
 ```
 
-`tracectl` accepts one command per write. Set `name` and `traceparent` before
-`start`; attributes already in `attr` are included at span start. `name` and
-attributes may also be updated while the span is running. Write `status` followed
-by an error message (for example, `status connection failed`) before or during
-the span to set its status to Error. The message must not be empty; writing a new
-message replaces the previous one. Status is not inherited by child contexts.
-`tracectl` reports a read-only `state`: `ready` before start, `running` after
-start, and `stopped` after stop. It also reports the name, status message, and
-current trace context when present. A span can be started and stopped once;
+`trace` accepts one command per write. Use `start <name>` to set the span name
+and start it in one write; `start` without a name is also allowed. Set
+`traceparent` before starting; attributes already in `attr` are included at span
+start. `name` and attributes may also be updated while the span is running.
+Write `status` followed by an error message (for example,
+`status connection failed`) before or during the span to set its status to
+Error. The message must not be empty; writing a new message replaces the
+previous one. Status is not inherited by child contexts.
+`trace` reports the name, status message, and current trace context when present.
+A span can be started and stopped once;
 closing a context automatically stops a running span, but does not start a
 ready one.

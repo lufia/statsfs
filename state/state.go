@@ -220,13 +220,7 @@ func (c *Context) TraceControl() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	spanState := "ready"
-	if c.stopped {
-		spanState = "stopped"
-	} else if c.span != nil {
-		spanState = "running"
-	}
-	lines := []string{"state " + spanState}
+	var lines []string
 	if c.spanName != "" {
 		lines = append(lines, "name "+c.spanName)
 	}
@@ -247,6 +241,9 @@ func (c *Context) TraceControl() string {
 		}
 	}
 	sort.Strings(lines)
+	if len(lines) == 0 {
+		return ""
+	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -292,8 +289,11 @@ func (c *Context) WriteTraceControl(text string) error {
 			c.span.SetStatus(codes.Error, value)
 		}
 	case "start":
-		if hasValue || c.span != nil {
+		if c.span != nil || (hasValue && value == "") {
 			return fmt.Errorf("%w: invalid start or span already started", ErrInvalidInput)
+		}
+		if hasValue {
+			c.spanName = value
 		}
 		_, c.span = c.provider.provider.Tracer("otelfs").Start(c.parent, c.spanName,
 			trace.WithAttributes(toOTelAttributes(c.attributes)...))
