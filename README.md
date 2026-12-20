@@ -13,15 +13,15 @@ release candidate, so the dependency is pinned to `v3.0.0-rc1`.
 ```sh
 go install github.com/lufia/statsfs
 mkdir -p mtpt
-OTEL_TRACES_EXPORTER=console statsfs -m mtpt
+OTEL_TRACES_EXPORTER=console OTEL_LOGS_EXPORTER=console statsfs -m mtpt
 ```
 
-The console exporter writes SDK-formatted spans to standard output. Each root
-context gets a tracer provider with a snapshot of the resource attributes from
-`mtpt/attr`; child contexts share that provider and copy their parent's
-attributes at creation. Attribute writes upsert keys; removing keys is not
-supported. Closing a context flushes completed spans, and the provider is shut
-down after its last context closes.
+The console exporters write SDK-formatted spans and logs to standard output.
+Each root context gets trace and log providers with a snapshot of the resource
+attributes from `mtpt/attr`; child contexts share those providers and copy their
+parent's attributes at creation. Attribute writes upsert keys; removing keys is
+not supported. Closing a context flushes completed spans and logs, and the
+providers are shut down after the last context closes.
 
 The provider also reads resource attributes from `OTEL_RESOURCE_ATTRIBUTES` and
 the service name from `OTEL_SERVICE_NAME`. Attributes written to `mtpt/attr`
@@ -61,6 +61,18 @@ Write `status` followed by an error message (for example,
 Error. The message must not be empty; writing a new message replaces the
 previous one. Status is not inherited by child contexts.
 `trace` reports the name, status message, and current trace context when present.
-A span can be started and stopped once;
-closing a context automatically stops a running span, but does not start a
-ready one.
+A span can be started and stopped once; closing a context automatically stops
+a running span, but does not start a ready one.
+
+## Writing logs
+
+Each context directory contains write-only `log` and `errorlog` files. Every
+write emits one OpenTelemetry log record whose body is exactly the written
+text, including any newline. `log` uses `SeverityInfo1`; `errorlog` uses
+`SeverityError1`. Records are associated with the context's current trace
+context when one is available.
+
+```bash
+echo 'request accepted' >"mtpt/$ctx/log"
+echo 'upstream unavailable' >"mtpt/$ctx/errorlog"
+```

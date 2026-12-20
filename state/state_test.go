@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/m-mizutani/gt"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	otelLog "go.opentelemetry.io/otel/log"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -19,10 +22,35 @@ import (
 
 type testProvider struct {
 	*sdktrace.TracerProvider
-	exporter *tracetest.InMemoryExporter
-	mu       sync.Mutex
-	flushes  int
-	shutdown bool
+	logs        *sdklog.LoggerProvider
+	exporter    *tracetest.InMemoryExporter
+	logExporter *testLogExporter
+	mu          sync.Mutex
+	flushes     int
+	shutdown    bool
+}
+
+type testLogExporter struct {
+	mu      sync.Mutex
+	records []sdklog.Record
+}
+
+func (e *testLogExporter) Export(_ context.Context, records []sdklog.Record) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range records {
+		e.records = append(e.records, records[i].Clone())
+	}
+	return nil
+}
+
+func (e *testLogExporter) ForceFlush(context.Context) error { return nil }
+func (e *testLogExporter) Shutdown(context.Context) error   { return nil }
+
+func (e *testLogExporter) Records() []sdklog.Record {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]sdklog.Record(nil), e.records...)
 }
 
 func newTestProvider(attrs map[string]string) *testProvider {
@@ -31,25 +59,39 @@ func newTestProvider(attrs map[string]string) *testProvider {
 		resourceAttrs = append(resourceAttrs, attribute.String(key, value))
 	}
 	exporter := tracetest.NewInMemoryExporter()
+	logExporter := &testLogExporter{}
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(resource.NewSchemaless(resourceAttrs...)),
 		sdktrace.WithSyncer(exporter),
 	)
-	return &testProvider{TracerProvider: provider, exporter: exporter}
+	logProvider := sdklog.NewLoggerProvider(
+		sdklog.WithResource(resource.NewSchemaless(resourceAttrs...)),
+		sdklog.WithProcessor(sdklog.NewSimpleProcessor(logExporter)),
+	)
+	return &testProvider{
+		TracerProvider: provider,
+		logs:           logProvider,
+		exporter:       exporter,
+		logExporter:    logExporter,
+	}
+}
+
+func (p *testProvider) Logger(name string, options ...otelLog.LoggerOption) otelLog.Logger {
+	return p.logs.Logger(name, options...)
 }
 
 func (p *testProvider) ForceFlush(ctx context.Context) error {
 	p.mu.Lock()
 	p.flushes++
 	p.mu.Unlock()
-	return p.TracerProvider.ForceFlush(ctx)
+	return errors.Join(p.TracerProvider.ForceFlush(ctx), p.logs.ForceFlush(ctx))
 }
 
 func (p *testProvider) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
 	p.shutdown = true
 	p.mu.Unlock()
-	return p.TracerProvider.Shutdown(ctx)
+	return errors.Join(p.TracerProvider.Shutdown(ctx), p.logs.Shutdown(ctx))
 }
 
 func TestRootSnapshotsResourceAndChildrenCopyAttributes(t *testing.T) {
@@ -145,6 +187,34 @@ func TestErrorStatus(t *testing.T) {
 	gt.NoError(t, root.Close(context.Background())).Required()
 }
 
+func TestWriteLogBodySeverityAndTraceContext(t *testing.T) {
+	provider := newTestProvider(nil)
+	manager := NewManager(func(map[string]string) (Provider, error) {
+		return provider, nil
+	})
+	root, err := manager.NewRoot()
+	gt.NoError(t, err).Required()
+	gt.NoError(t, root.WriteTraceControl("start request\n")).Required()
+
+	const message = "request failed\n"
+	gt.NoError(t, root.WriteLog(message, otelLog.SeverityInfo1)).Required()
+	gt.NoError(t, root.WriteLog(message, otelLog.SeverityError1)).Required()
+
+	records := provider.logExporter.Records()
+	gt.Array(t, records).Length(2)
+	if len(records) == 2 {
+		for i, severity := range []otelLog.Severity{otelLog.SeverityInfo1, otelLog.SeverityError1} {
+			gt.String(t, records[i].Body().AsString()).Equal(message)
+			gt.Value(t, records[i].Severity()).Equal(severity)
+			gt.Value(t, records[i].TraceID()).Equal(root.span.SpanContext().TraceID())
+			gt.Value(t, records[i].SpanID()).Equal(root.span.SpanContext().SpanID())
+		}
+	}
+
+	gt.NoError(t, root.Close(context.Background())).Required()
+	gt.Error(t, root.WriteLog("after close", otelLog.SeverityInfo1)).Is(ErrClosed)
+}
+
 func TestTraceparentAndSpanName(t *testing.T) {
 	var provider *testProvider
 	manager := NewManager(func(attrs map[string]string) (Provider, error) {
@@ -190,7 +260,7 @@ func TestTraceparentAndSpanName(t *testing.T) {
 	gt.NoError(t, root.Close(context.Background())).Required()
 }
 
-func TestTraceControlState(t *testing.T) {
+func TestTraceControlLifecycle(t *testing.T) {
 	manager := NewManager(func(attrs map[string]string) (Provider, error) {
 		return newTestProvider(attrs), nil
 	})

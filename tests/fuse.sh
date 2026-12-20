@@ -43,7 +43,7 @@ wait_until() {
 
 mkdir "$dir/mnt"
 go build -o "$dir/statsfs" .
-OTEL_TRACES_EXPORTER=console "$dir/statsfs" -m "$dir/mnt" >"$dir/stdout" 2>"$dir/stderr" &
+OTEL_TRACES_EXPORTER=console OTEL_LOGS_EXPORTER=none "$dir/statsfs" -m "$dir/mnt" >"$dir/stdout" 2>"$dir/stderr" &
 pid=$!
 wait_until mountpoint -q "$dir/mnt"
 mnt=$dir/mnt
@@ -54,6 +54,8 @@ exec {ctxfd}<"$mnt/clone"
 read -r ctx <&"$ctxfd" || fail 'cannot read root context ID'
 [[ -d "$mnt/$ctx" ]] || fail 'missing root context'
 [[ -z $(cat "$mnt/$ctx/trace") ]] || fail 'unexpected initial trace settings'
+[[ -f "$mnt/$ctx/log" && -f "$mnt/$ctx/errorlog" ]] || fail 'missing log files'
+if cat "$mnt/$ctx/log" >/dev/null 2>&1; then fail 'log file was readable'; fi
 if echo 'traceparent invalid' >"$mnt/$ctx/trace" 2>/dev/null; then fail 'invalid traceparent was accepted'; fi
 incoming=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01
 echo "traceparent $incoming" >"$mnt/$ctx/trace"
@@ -65,6 +67,8 @@ if read -r extra <&"$ctxfd"; then fail 'clone did not return EOF'; fi
 } >"$mnt/$ctx/attr"
 echo 'start parent span' >"$mnt/$ctx/trace"
 grep -Fxq 'name parent span' "$mnt/$ctx/trace" || fail 'root span name was not retained'
+echo 'integration info' >"$mnt/$ctx/log"
+echo 'integration error' >"$mnt/$ctx/errorlog"
 if echo 'start' >"$mnt/$ctx/trace" 2>/dev/null; then fail 'duplicate start accepted'; fi
 
 exec {spanfd}<"$mnt/$ctx/clone"

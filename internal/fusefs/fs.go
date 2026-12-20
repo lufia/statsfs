@@ -13,6 +13,7 @@ import (
 	"github.com/hanwen/go-fuse/v3/fuse"
 
 	"github.com/lufia/statsfs/state"
+	otelLog "go.opentelemetry.io/otel/log"
 )
 
 type Root struct {
@@ -96,6 +97,16 @@ func (n *contextNode) OnAdd(ctx context.Context) {
 		n.current.WriteTraceControl,
 	), fs.StableAttr{Mode: syscall.S_IFREG})
 	n.AddChild("trace", traceCtl, false)
+
+	logNode := n.NewPersistentInode(ctx, newLogNode(
+		func(message string) error { return n.current.WriteLog(message, otelLog.SeverityInfo1) },
+	), fs.StableAttr{Mode: syscall.S_IFREG})
+	n.AddChild("log", logNode, false)
+
+	errorLogNode := n.NewPersistentInode(ctx, newLogNode(
+		func(message string) error { return n.current.WriteLog(message, otelLog.SeverityError1) },
+	), fs.StableAttr{Mode: syscall.S_IFREG})
+	n.AddChild("errorlog", errorLogNode, false)
 }
 
 func (n *contextNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -183,6 +194,64 @@ func (n *contentNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.Attr
 		out.Mode = syscall.S_IFREG | 0444
 	}
 	out.Size = uint64(len(n.read()))
+	return 0
+}
+
+type logNode struct {
+	fs.Inode
+
+	write func(string) error
+}
+
+func newLogNode(write func(string) error) *logNode {
+	return &logNode{write: write}
+}
+
+func (n *logNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	if flags&syscall.O_ACCMODE != syscall.O_WRONLY {
+		return nil, 0, syscall.EACCES
+	}
+	return &logHandle{write: n.write}, fuse.FOPEN_DIRECT_IO, 0
+}
+
+func (n *logNode) Setattr(ctx context.Context, fh fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	size, ok := in.GetSize()
+	if !ok || size != 0 {
+		return syscall.EOPNOTSUPP
+	}
+	return n.Getattr(ctx, fh, out)
+}
+
+func (n *logNode) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	out.Mode = syscall.S_IFREG | 0200
+	return 0
+}
+
+type logHandle struct {
+	mu     sync.Mutex
+	write  func(string) error
+	closed bool
+}
+
+func (h *logHandle) Write(_ context.Context, data []byte, off int64) (uint32, syscall.Errno) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0, syscall.EBADF
+	}
+	if off < 0 {
+		return 0, syscall.EINVAL
+	}
+	if err := h.write(string(data)); err != nil {
+		return 0, toErrno(err)
+	}
+	return uint32(len(data)), 0
+}
+
+func (h *logHandle) Release(_ context.Context) syscall.Errno {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
 	return 0
 }
 
