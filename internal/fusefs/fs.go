@@ -140,7 +140,7 @@ func (n *cloneNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 	}
 	if err := n.root.addContext(ctx, current); err != nil {
 		if closeErr := current.Close(context.Background()); closeErr != nil {
-			log.Printf("otelfs: cleanup after add context: %v", closeErr)
+			log.Printf("statsfs: cleanup after add context: %v", closeErr)
 		}
 		return nil, 0, syscall.EIO
 	}
@@ -311,7 +311,7 @@ func (h *idHandle) Release(_ context.Context) syscall.Errno {
 	err := h.current.Close(ctx)
 	h.root.removeContext(h.current.ID())
 	if err != nil {
-		log.Printf("otelfs: closing context: %v", err)
+		log.Printf("statsfs: closing context: %v", err)
 	}
 	return toErrno(err)
 }
